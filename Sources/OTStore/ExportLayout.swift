@@ -49,19 +49,19 @@ struct ExportLayout {
         let variant = normalizedVariant(variant)
         if folders.isEmpty {
             if rootExport, let variant {
-                throw StoreError("Unknown variant \(quoted(variant)). This repo has one export at its root.")
+                throw ModelLookupError.notFound("Unknown variant \(quoted(variant)). This repo has one export at its root.")
             }
-            throw StoreError("No export found. Expected quant4.json at the root or in a top-level folder.")
+            throw ModelLookupError.notFound("No export found. Expected quant4.json at the root or in a top-level folder.")
         }
 
         if let variant {
             guard folders.contains(variant) else {
-                throw StoreError("Unknown variant \(quoted(variant)). Available export folders are \(available).")
+                throw ModelLookupError.notFound("Unknown variant \(quoted(variant)). Available export folders are \(available).")
             }
             return variant
         }
         guard folders.count == 1 else {
-            throw StoreError("Choose an export folder with --variant (\(available)).")
+            throw ModelLookupError.invalid("Choose an export folder with --variant (\(available)).")
         }
         return folders.first
     }

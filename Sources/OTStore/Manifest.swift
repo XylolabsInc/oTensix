@@ -34,7 +34,8 @@ public struct Manifest: Codable, Sendable {
 
 public struct StoredModel: Sendable {
     public let name: String
-    public let id: String
+    public let digest: String
+    public var id: String { String(digest.prefix(12)) }
     public let directory: URL
     public let manifest: Manifest
     public let size: Int64
@@ -49,7 +50,7 @@ public struct StoredModel: Sendable {
             size = total
         }
         self.name = name.canonical
-        self.id = String(hex(SHA256.hash(data: data)).prefix(12))
+        self.digest = hex(SHA256.hash(data: data))
         self.directory = directory
         self.manifest = manifest
         self.size = size

@@ -6,6 +6,7 @@ public struct ModelDetails: Sendable {
     public let modelType: String?
     public let formats: [String: Int]
     public let hasChatTemplate: Bool
+    public let chatTemplate: String?
 
     init(model: StoredModel, blobs: BlobStore) throws {
         self.model = model
@@ -33,12 +34,16 @@ public struct ModelDetails: Sendable {
             counts[head, default: 0] += 1
         }
         formats = counts
-        if files.contains(where: { $0.path == "chat_template.jinja" }) {
+        if let file = files.first(where: { $0.path == "chat_template.jinja" }) {
             hasChatTemplate = true
+            chatTemplate = try String(contentsOf: blobs.url(for: file.sha256), encoding: .utf8)
         } else if files.contains(where: { $0.path == "tokenizer_config.json" }) {
-            hasChatTemplate = try read(TokenizerConfig.self, "tokenizer_config.json").hasChatTemplate
+            let tokenizer = try read(TokenizerConfig.self, "tokenizer_config.json")
+            hasChatTemplate = tokenizer.hasChatTemplate
+            chatTemplate = tokenizer.chatTemplate
         } else {
             hasChatTemplate = false
+            chatTemplate = nil
         }
     }
 }
@@ -84,12 +89,14 @@ private struct Quantization: Decodable {
 
 private struct TokenizerConfig: Decodable {
     let hasChatTemplate: Bool
+    let chatTemplate: String?
 
     enum CodingKeys: String, CodingKey { case chatTemplate = "chat_template" }
 
     init(from decoder: any Decoder) throws {
         let config = try decoder.container(keyedBy: CodingKeys.self)
-        if let string = try? config.decode(String.self, forKey: .chatTemplate) {
+        chatTemplate = try? config.decode(String.self, forKey: .chatTemplate)
+        if let string = chatTemplate {
             hasChatTemplate = !string.isEmpty
         } else if let list = try? config.nestedUnkeyedContainer(forKey: .chatTemplate) {
             hasChatTemplate = !list.isAtEnd

@@ -9,7 +9,7 @@ struct ModelName: Equatable, Sendable {
         let components = repo.split(separator: "/", omittingEmptySubsequences: false)
         guard components.count == 2, components.allSatisfy({ isPathComponent(String($0)) }),
               !repo.contains(":") else {
-            throw StoreError("Invalid Hub repository '\(repo)'. Expected <org>/<repo>.")
+            throw ModelLookupError.invalid("Invalid Hub repository '\(repo)'. Expected <org>/<repo>.")
         }
         self.repo = repo
         self.variant = variant
@@ -61,4 +61,15 @@ struct StoreError: LocalizedError {
     }
 
     var errorDescription: String? { message }
+}
+
+public enum ModelLookupError: LocalizedError {
+    case invalid(String)
+    case notFound(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalid(let message), .notFound(let message): message
+        }
+    }
 }

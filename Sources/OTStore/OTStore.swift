@@ -86,6 +86,13 @@ public struct ModelStore: Sendable {
         }
     }
 
+    public func model(_ name: String) async throws -> StoredModel {
+        try await withStoreLock(in: blobs.partial, exclusive: false) {
+            let stored = try installedName(for: name)
+            return try readManifest(stored, at: manifestURL(stored))
+        }
+    }
+
     @discardableResult
     public func remove(_ name: String) async throws -> String {
         try await withStoreLock(in: blobs.partial, exclusive: true) {
@@ -105,7 +112,7 @@ public struct ModelStore: Sendable {
     private func resolve(_ name: String, variant: String? = nil) throws -> ModelName {
         if name.hasPrefix("hf.co/") {
             let parts = name.dropFirst("hf.co/".count).split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            guard !parts.isEmpty else { throw StoreError("Expected hf.co/<org>/<repo>:<variant>.") }
+            guard !parts.isEmpty else { throw ModelLookupError.invalid("Expected hf.co/<org>/<repo>:<variant>.") }
             if let variant {
                 guard parts.count == 1 else {
                     throw StoreError("Specify the variant in the name or with --variant.")
@@ -124,14 +131,14 @@ public struct ModelStore: Sendable {
                 return try ModelName(repo: alias.repo, variant: alias.variant)
             }
         }
-        throw StoreError("Unknown model alias '\(name)'. Use hf.co/<org>/<repo>:<variant>.")
+        throw ModelLookupError.notFound("Unknown model alias '\(name)'. Use hf.co/<org>/<repo>:<variant>.")
     }
 
     private func installedName(for name: String) throws -> ModelName {
         let requested = try resolve(name)
         let variant = normalizedVariant(requested.variant)
         if let variant, !isPathComponent(variant) {
-            throw StoreError("Invalid model variant '\(variant)'.")
+            throw ModelLookupError.invalid("Invalid model variant '\(variant)'.")
         }
         let normalized = try ModelName(repo: requested.repo, variant: variant)
         if try attributesIfPresent(manifestURL(normalized)) != nil {
@@ -144,10 +151,10 @@ public struct ModelStore: Sendable {
             }
             if candidates.count > 1 {
                 let names = candidates.compactMap(\.variant).sorted().joined(separator: ", ")
-                throw StoreError("Specify a variant for \(normalized.canonical) (\(names)).")
+                throw ModelLookupError.invalid("Specify a variant for \(normalized.canonical) (\(names)).")
             }
         }
-        throw StoreError("Model '\(normalized.canonical)' is not installed.")
+        throw ModelLookupError.notFound("Model '\(normalized.canonical)' is not installed.")
     }
 
     private func manifestEntries(in repo: String? = nil) throws -> [(ModelName, URL)] {

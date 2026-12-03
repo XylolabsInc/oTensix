@@ -66,6 +66,14 @@ struct HubClient {
     func commit(for repo: String) async throws -> String {
         let label = "resolve \(repo)"
         let response = try await get(url("/api/models/\(repo)"), label: label)
+        let errorCode = response.headers.first(name: "X-Error-Code")
+        let errorMessage = response.headers.first(name: "X-Error-Message")
+        // Model lookup can return 401 for a missing or private repository.
+        let unavailable = response.status.code == 401 && errorCode != "GatedRepo"
+            && errorMessage != "Invalid credentials in Authorization header"
+        if response.status.code == 404 || errorCode == "RepoNotFound" || unavailable {
+            throw ModelLookupError.notFound("Hub repository '\(repo)' was not found.")
+        }
         let revision = try await decode(Revision.self, from: response, label: label)
         guard isHexDigest(revision.sha, length: 40) else {
             throw StoreError("The Hub returned an invalid commit for \(repo).")

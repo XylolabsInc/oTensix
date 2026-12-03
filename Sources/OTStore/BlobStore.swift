@@ -8,6 +8,7 @@ public struct PullProgress: Sendable {
     }
 
     public let path: String
+    public let digest: String
     public let total: Int64
     public let completed: Int64
     public let status: Status
@@ -32,8 +33,10 @@ struct BlobStore: Sendable {
     ) async throws -> Manifest.File {
         let source = file.source
         let size = source.contentSize
+        let expectedSHA256 = source.lfs?.oid ?? knownSHA256
         func report(_ status: PullProgress.Status, _ completed: Int64) {
-            progress(PullProgress(path: file.path, total: size, completed: completed, status: status))
+            let digest = expectedSHA256.map { "sha256:\($0)" } ?? "sha1:\(source.oid)"
+            progress(PullProgress(path: file.path, digest: digest, total: size, completed: completed, status: status))
         }
         func manifestFile(_ sha256: String) -> Manifest.File {
             Manifest.File(path: file.path, sha256: sha256, size: size, gitOID: source.oid)
@@ -41,7 +44,7 @@ struct BlobStore: Sendable {
 
         report(.checking, 0)
         var corrupt = false
-        if let sha256 = source.lfs?.oid ?? knownSHA256 {
+        if let sha256 = expectedSHA256 {
             let blob = url(for: sha256)
             if let attributes = try attributesIfPresent(blob) {
                 if (attributes[.type] as? FileAttributeType) == .typeRegular,

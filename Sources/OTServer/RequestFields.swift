@@ -16,8 +16,10 @@ private struct RequestKey: CodingKey {
 
 private enum SamplingControl: String, CodingKey {
     case temperature, topP = "top_p", topK = "top_k", minP = "min_p", seed
-    case repeatPenalty = "repeat_penalty", bestOf = "best_of"
+    case repeatPenalty = "repeat_penalty", repeatLastN = "repeat_last_n", bestOf = "best_of"
     case presencePenalty = "presence_penalty", frequencyPenalty = "frequency_penalty"
+    case typicalP = "typical_p", tfsZ = "tfs_z", penalizeNewline = "penalize_newline"
+    case mirostat, mirostatEta = "mirostat_eta", mirostatTau = "mirostat_tau"
 }
 
 extension Decoder {
@@ -43,32 +45,61 @@ extension Decoder {
     func nonGreedySamplingField() throws -> String? {
         let fields = try container(keyedBy: SamplingControl.self)
         var nonGreedyField: String?
-        for key in fields.allKeys.sorted(by: { $0.rawValue < $1.rawValue }) where try fields.isSupplied(key) {
+        for key in fields.allKeys.sorted(by: { $0.rawValue < $1.rawValue }) where try !fields.decodeNil(forKey: key) {
             let nonGreedy: Bool
             switch key {
             case .temperature:
-                let value = try fields.decode(Double.self, forKey: key)
-                guard value.isFinite && value >= 0 else {
-                    throw APIError.badRequest("Field 'temperature' must be a nonnegative number.", param: "temperature")
-                }
-                nonGreedy = value > 0
-            case .topP:
-                nonGreedy = try fields.decode(Double.self, forKey: key) < 1
-            case .topK, .bestOf:
-                nonGreedy = try fields.decode(Int.self, forKey: key) > 1
+                nonGreedy = try fields.number(key, range: "a nonnegative number") { $0 >= 0 } > 0
+            case .topP, .typicalP, .tfsZ:
+                nonGreedy = try fields.number(key, range: "greater than 0 and at most 1") { $0 > 0 && $0 <= 1 } < 1
+            case .topK:
+                nonGreedy = try fields.integer(key, range: "a nonnegative integer") { $0 >= 0 } > 1
+            case .bestOf:
+                nonGreedy = try fields.integer(key, range: "an integer between 1 and 20") { (1...20).contains($0) } > 1
             case .presencePenalty, .frequencyPenalty:
-                nonGreedy = try fields.decode(Double.self, forKey: key) != 0
+                nonGreedy = try fields.number(key, range: "between -2 and 2") { (-2...2).contains($0) } != 0
             case .repeatPenalty:
-                nonGreedy = try fields.decode(Double.self, forKey: key) != 1
+                nonGreedy = try fields.number(key, range: "a positive number") { $0 > 0 } != 1
+            case .repeatLastN:
+                nonGreedy = try fields.integer(key, range: "an integer of at least -1") { $0 >= -1 } != 0
             case .minP:
-                nonGreedy = try fields.decode(Double.self, forKey: key) > 0
+                nonGreedy = try fields.number(key, range: "between 0 and 1") { (0...1).contains($0) } > 0
+            case .mirostat:
+                nonGreedy = try fields.integer(key, range: "0, 1, or 2") { (0...2).contains($0) } != 0
+            case .mirostatEta, .mirostatTau:
+                nonGreedy = try fields.number(key, range: "a nonnegative number") { $0 >= 0 } != 0
+            case .penalizeNewline:
+                nonGreedy = try fields.boolean(key)
             case .seed:
-                _ = try fields.decode(Int.self, forKey: key)
+                _ = try fields.integer(key, range: "an integer") { _ in true }
                 nonGreedy = false
             }
             if nonGreedy && nonGreedyField == nil { nonGreedyField = key.rawValue }
         }
         return nonGreedyField
+    }
+}
+
+private extension KeyedDecodingContainer where Key == SamplingControl {
+    func number(_ key: Key, range: String, valid: (Double) -> Bool) throws -> Double {
+        guard let value = try? decode(Double.self, forKey: key), value.isFinite, valid(value) else {
+            throw APIError.badRequest("Field '\(key.rawValue)' must be \(range).", param: key.rawValue)
+        }
+        return value
+    }
+
+    func integer(_ key: Key, range: String, valid: (Int) -> Bool) throws -> Int {
+        guard let value = try? decode(Int.self, forKey: key), valid(value) else {
+            throw APIError.badRequest("Field '\(key.rawValue)' must be \(range).", param: key.rawValue)
+        }
+        return value
+    }
+
+    func boolean(_ key: Key) throws -> Bool {
+        guard let value = try? decode(Bool.self, forKey: key) else {
+            throw APIError.badRequest("Field '\(key.rawValue)' must be a boolean.", param: key.rawValue)
+        }
+        return value
     }
 }
 

@@ -57,6 +57,7 @@ actor Chip {
     private let clock = ContinuousClock()
     private var resident: Resident?
     private var failedLoad: (model: ModelRef, error: any Error)?
+    private var shuttingDown = false
     private var queue: [Work] = []
     private var active: Active?
     private var timer: Task<Void, Never>?
@@ -75,8 +76,8 @@ actor Chip {
         RoutingState(
             model: resident?.model.reference,
             requestedModel: active?.model,
-            idle: active == nil && queue.isEmpty && failedLoad == nil,
-            broken: failedLoad != nil,
+            idle: active == nil && queue.isEmpty && failedLoad == nil && !shuttingDown,
+            broken: failedLoad != nil || shuttingDown,
             queued: queue.reduce(0) { count, work in
                 if case .request = work { return count + 1 }
                 return count
@@ -204,13 +205,13 @@ actor Chip {
 
         if resident?.model.reference == model {
             setLifetime(pending.request.lifetime)
-            if case .seconds(0) = pending.request.lifetime {
+            if failure != nil {
+                do { try await unloadResident() } catch { await shutDownBrokenResident() }
+            } else if case .seconds(0) = pending.request.lifetime {
                 do { try await unloadResident() } catch {
                     delayExpiry()
-                    if failure == nil { failure = error }
+                    failure = error
                 }
-            } else if failure != nil {
-                do { try await unloadResident() } catch { delayExpiry() }
             }
         }
         if let failure {
@@ -308,6 +309,15 @@ actor Chip {
         }
         self.resident = nil
         expiryRetry = nil
+    }
+
+    private func shutDownBrokenResident() async {
+        guard let resident else { return }
+        shuttingDown = true
+        self.resident = nil
+        expiryRetry = nil
+        await resident.engine.shutdown()
+        shuttingDown = false
     }
 
     private func setLifetime(_ lifetime: Lifetime) {

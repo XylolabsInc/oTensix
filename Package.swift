@@ -57,7 +57,7 @@ let package = Package(
             ]
         ),
         // Path B (phase 2): the C shim's module map, and the native engine over it.
-        .target(name: "CTTNN"),
+        .target(name: "CTTNN", linkerSettings: [.linkedLibrary("otensix_tt")]),
         .target(name: "OTNativeEngine", dependencies: ["OTEngine", "CTTNN"]),
         // One actor per chip: FIFO queue, keep-alive timers, state for ps.
         .target(name: "OTScheduler", dependencies: ["OTEngine"]),

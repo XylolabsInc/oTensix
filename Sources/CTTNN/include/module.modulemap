@@ -1,0 +1,4 @@
+module CTTNN {
+    header "otensix_tt.h"
+    export *
+}

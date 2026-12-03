@@ -38,7 +38,11 @@ public struct ModelStore: Sendable {
             var knownBlobs: [String: String] = [:]
             var referenced: Set<String> = []
             var unreadable = false
-            for (name, url) in try manifestEntries() {
+            let entries = try manifestEntries { url, error in
+                unreadable = true
+                storeWarning("Skipping unreadable manifest \(url.path): \(error.localizedDescription)")
+            }
+            for (name, url) in entries {
                 do {
                     for file in try readManifest(name, at: url).manifest.files {
                         knownBlobs[file.gitOID] = file.sha256
@@ -112,11 +116,9 @@ public struct ModelStore: Sendable {
             try recoverInstalls(in: home)
             let removed = try installedName(for: name)
             var referenced: Set<String> = []
-            for (name, url) in try manifestEntries() {
+            for (name, url) in try manifestEntries() where name != removed {
                 let manifest = try readManifest(name, at: url).manifest
-                if name != removed {
-                    referenced.formUnion(manifest.files.map(\.sha256))
-                }
+                referenced.formUnion(manifest.files.map(\.sha256))
             }
             try replaceModelDirectory(modelURL(removed), with: nil) {
                 try FileManager.default.removeItem(at: manifestURL(removed))
@@ -174,19 +176,33 @@ public struct ModelStore: Sendable {
         throw ModelLookupError.notFound("Model '\(normalized.canonical)' is not installed.")
     }
 
-    private func manifestEntries(in repo: String? = nil) throws -> [(ModelName, URL)] {
+    private func manifestEntries(
+        in repo: String? = nil, onInvalid: ((URL, any Error) -> Void)? = nil
+    ) throws -> [(ModelName, URL)] {
         if let repo {
             let directory = manifests.appendingPathComponent(repo, isDirectory: true)
-            return try children(of: directory).compactMap { url in
-                guard url.pathExtension == "json" else { return nil }
-                let name = try ModelName(repo: repo, diskVariant: url.deletingPathExtension().lastPathComponent)
-                return (name, url)
+            var entries: [(ModelName, URL)] = []
+            for url in try children(of: directory) where url.pathExtension == "json" {
+                do {
+                    let diskVariant = url.deletingPathExtension().lastPathComponent
+                    let name = try ModelName(repo: repo, diskVariant: diskVariant)
+                    guard isPathComponent(diskVariant), name.diskVariant == diskVariant else {
+                        throw StoreError("Invalid manifest name \(url.lastPathComponent).")
+                    }
+                    entries.append((name, url))
+                } catch {
+                    guard let onInvalid else { throw error }
+                    onInvalid(url, error)
+                }
             }
+            return entries
         }
         var entries: [(ModelName, URL)] = []
         for org in try children(of: manifests) where org.hasDirectoryPath {
             for repo in try children(of: org) where repo.hasDirectoryPath {
-                entries += try manifestEntries(in: org.lastPathComponent + "/" + repo.lastPathComponent)
+                entries += try manifestEntries(
+                    in: org.lastPathComponent + "/" + repo.lastPathComponent, onInvalid: onInvalid
+                )
             }
         }
         return entries
@@ -205,10 +221,11 @@ public struct ModelStore: Sendable {
     private func readManifest(_ name: ModelName, at url: URL) throws -> StoredModel {
         do {
             guard let attributes = try attributesIfPresent(url),
-                  (attributes[.type] as? FileAttributeType) == .typeRegular else {
+                  (attributes[.type] as? FileAttributeType) == .typeRegular,
+                  let size = (attributes[.size] as? NSNumber)?.int64Value else {
                 throw StoreError("Manifest is not a regular file.")
             }
-            let data = try Data(contentsOf: url)
+            let data = try readBoundedData(at: url, size: size, label: url.path)
             let manifest = try decode(Manifest.self, at: url, data: data)
             return try StoredModel(name: name, directory: modelURL(name), manifest: manifest, data: data)
         } catch {
@@ -230,9 +247,12 @@ public struct ModelStore: Sendable {
         let transaction = transactionURL(in: home, for: name)
         try fm.createDirectory(at: transaction.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.createDirectory(at: transaction, withIntermediateDirectories: false)
+        let record = InstallRecord()
         var ready = false
-        defer { if !ready { try? removeIfPresent(transaction) } }
-        let staging = transaction.appendingPathComponent("new-model", isDirectory: true)
+        defer { if !ready { try? discardInstall(in: home, name: name, record: record) } }
+        try writeInstallRecord(record, in: transaction, home: home)
+        let staging = record.stagedModel(beside: destination)
+        let stagedManifest = record.stagedManifest(beside: manifestFile)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
 
         for file in manifest.files {
@@ -243,9 +263,18 @@ public struct ModelStore: Sendable {
             let target = String(repeating: "../", count: levels) + "blobs/" + blobs.url(for: file.sha256).lastPathComponent
             try fm.createSymbolicLink(atPath: link.path, withDestinationPath: target)
         }
-        try data.write(to: transaction.appendingPathComponent("new-manifest"), options: .atomic)
-        try Data().write(to: transaction.appendingPathComponent("ready"), options: .atomic)
+        try writeSynced(data, to: stagedManifest)
+        try syncDirectoryTree(staging)
+        for digest in Set(manifest.files.map(\.sha256)) {
+            try syncFile(blobs.url(for: digest))
+        }
+        try syncDirectories(from: blobs.partial, through: home)
+        try syncDirectories(from: staging.deletingLastPathComponent(), through: home)
+        try syncDirectories(from: stagedManifest.deletingLastPathComponent(), through: home)
+        let marker = transaction.appendingPathComponent("ready")
         ready = true
+        try writeSynced(Data(), to: marker)
+        try syncDirectory(transaction)
         try finishInstall(in: home, name: name)
         return stored
     }

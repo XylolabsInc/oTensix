@@ -148,6 +148,7 @@ struct BlobStore: Sendable {
             }
         }
         let sha256 = try digest.verifiedSHA256(for: source)
+        try handle.synchronize()
         try handle.close()
         return sha256
     }

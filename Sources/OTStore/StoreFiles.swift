@@ -34,6 +34,83 @@ func atomicRename(_ source: URL, to destination: URL) throws {
     }
 }
 
+func syncFile(_ url: URL) throws {
+    try syncPath(url, flags: O_RDONLY)
+}
+
+func syncDirectory(_ url: URL) throws {
+    try syncPath(url, flags: O_RDONLY | O_DIRECTORY)
+}
+
+private func syncPath(_ url: URL, flags: Int32) throws {
+    let fd = open(url.path, flags | O_CLOEXEC)
+    guard fd >= 0 else { throw fileError("open for sync", url) }
+    defer { _ = close(fd) }
+    try syncDescriptor(fd, at: url)
+}
+
+private func syncDescriptor(_ fd: Int32, at url: URL) throws {
+    while fsync(fd) == -1 {
+        if errno != EINTR { throw fileError("sync", url) }
+    }
+}
+
+func writeSynced(_ data: Data, to url: URL) throws {
+    let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666)
+    guard fd >= 0 else { throw fileError("create", url) }
+    let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    defer { try? handle.close() }
+    try handle.write(contentsOf: data)
+    try syncDescriptor(fd, at: url)
+    try handle.close()
+}
+
+func syncDirectories(from directory: URL, through root: URL) throws {
+    var current = directory.standardizedFileURL
+    let root = root.standardizedFileURL
+    let prefix = root.path == "/" ? "/" : root.path + "/"
+    guard current.path == root.path || current.path.hasPrefix(prefix) else {
+        throw StoreError("Directory is outside the store: \(directory.path).")
+    }
+    while true {
+        try syncDirectory(current)
+        if current.path == root.path { return }
+        let parent = current.deletingLastPathComponent()
+        guard parent != current else { throw StoreError("Directory is outside the store: \(directory.path).") }
+        current = parent
+    }
+}
+
+func syncDirectoryTree(_ directory: URL) throws {
+    for child in try children(of: directory) {
+        if let attributes = try attributesIfPresent(child),
+           (attributes[.type] as? FileAttributeType) == .typeDirectory {
+            try syncDirectoryTree(child)
+        }
+    }
+    try syncDirectory(directory)
+}
+
+func readBoundedData(at url: URL, size: Int64, label: String) throws -> Data {
+    let limit: Int64 = 64 * 1024 * 1024
+    guard size >= 0, size <= limit else {
+        throw StoreError("\(label) exceeds the 64 MiB metadata limit.")
+    }
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    var data = Data()
+    while data.count < Int(size) {
+        let count = min(1024 * 1024, Int(size) - data.count)
+        guard let bytes = try handle.read(upToCount: count), !bytes.isEmpty else { break }
+        data.append(bytes)
+    }
+    let extra = try handle.read(upToCount: 1)
+    guard Int64(data.count) == size, extra?.isEmpty != false else {
+        throw StoreError("\(label) does not match its expected size.")
+    }
+    return data
+}
+
 private func fileError(_ action: String, _ url: URL) -> StoreError {
     let reason = String(cString: strerror(errno))
     return StoreError("Could not \(action) \(url.path): \(reason).")

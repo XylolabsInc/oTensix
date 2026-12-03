@@ -1,5 +1,6 @@
 import Foundation
 import OTEngine
+import Synchronization
 
 public struct SchedulerModel: Sendable, Equatable {
     public let reference: ModelRef
@@ -85,7 +86,8 @@ public actor Scheduler {
         for id in deviceIDs where !seen.insert(id).inserted {
             throw SchedulerError.duplicateDevice(id)
         }
-        self.chips = deviceIDs.map { Chip(id: $0, factory: engineFactory) }
+        let contextLimits = ModelContextLimits()
+        self.chips = deviceIDs.map { Chip(id: $0, factory: engineFactory, contextLimits: contextLimits) }
     }
 
     public func submit(_ request: SchedulerRequest) async -> AsyncThrowingStream<SchedulerEvent, any Error> {
@@ -106,7 +108,8 @@ public actor Scheduler {
         if Task.isCancelled {
             return AsyncThrowingStream { $0.finish(throwing: CancellationError()) }
         }
-        let indices = states.indices
+        let healthy = states.indices.filter { !states[$0].broken }
+        let indices = healthy.isEmpty ? Array(states.indices) : healthy
         let model = request.model.reference
         let index = indices.first(where: { states[$0].model == model || states[$0].requestedModel == model })
             ?? indices.first(where: { states[$0].idle })
@@ -146,6 +149,18 @@ public actor Scheduler {
         } else {
             routingWaiters.removeFirst().resume()
         }
+    }
+}
+
+final class ModelContextLimits: Sendable {
+    private let limits = Mutex<[ModelRef: Int]>([:])
+
+    func maximum(for model: ModelRef) -> Int? {
+        limits.withLock { $0[model] }
+    }
+
+    func record(_ maximum: Int, for model: ModelRef) {
+        limits.withLock { $0[model] = min($0[model] ?? maximum, maximum) }
     }
 }
 

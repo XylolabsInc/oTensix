@@ -7,13 +7,16 @@ public protocol Engine: Sendable {
     /// fail without overlapping it. A second generation while the first consumer
     /// is still active is an error.
     /// The worker engine allows 30 seconds on hardware or two hours when
-    /// `LoadInfo.device.simulator` is true. A positive `OTENSIX_CANCEL_TIMEOUT`
-    /// in seconds overrides either default.
+    /// `LoadInfo.device.simulator` is true. `OTENSIX_CANCEL_TIMEOUT` overrides
+    /// either default with a positive value below 9e9 seconds. The timeout
+    /// restarts at the first token if cancellation was sent before it.
     func generate(_ ids: [UInt32], _ params: GenerateParams) -> AsyncThrowingStream<TokenEvent, Error>
     func unload() async throws
+    /// Stops the engine and waits for it to release the device.
+    func shutdown() async
 }
 
-public struct ModelRef: Sendable, Equatable {
+public struct ModelRef: Sendable, Hashable {
     public let exportDir: String
     public let name: String
 

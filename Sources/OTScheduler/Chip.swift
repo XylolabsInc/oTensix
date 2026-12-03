@@ -14,6 +14,7 @@ actor Chip {
         let model: ModelRef?
         let requestedModel: ModelRef?
         let idle: Bool
+        let broken: Bool
         let queued: Int
     }
 
@@ -52,18 +53,20 @@ actor Chip {
 
     private let id: Int
     private let factory: Scheduler.EngineFactory
+    private let contextLimits: ModelContextLimits
     private let clock = ContinuousClock()
     private var resident: Resident?
-    private var failedLoad: (model: ModelRef, engine: any Engine)?
+    private var failedLoad: (model: ModelRef, error: any Error)?
     private var queue: [Work] = []
     private var active: Active?
     private var timer: Task<Void, Never>?
     private var timerID: UUID?
     private var expiryRetry: (index: Int, deadline: ContinuousClock.Instant)?
 
-    init(id: Int, factory: @escaping Scheduler.EngineFactory) {
+    init(id: Int, factory: @escaping Scheduler.EngineFactory, contextLimits: ModelContextLimits) {
         self.id = id
         self.factory = factory
+        self.contextLimits = contextLimits
     }
 
     deinit { timer?.cancel() }
@@ -73,6 +76,7 @@ actor Chip {
             model: resident?.model.reference,
             requestedModel: active?.model,
             idle: active == nil && queue.isEmpty && failedLoad == nil,
+            broken: failedLoad != nil,
             queued: queue.reduce(0) { count, work in
                 if case .request = work { return count + 1 }
                 return count
@@ -167,9 +171,16 @@ actor Chip {
     }
 
     private func run(_ pending: Pending) async {
-        if pending.cancellation.isCanceled {
+        defer {
             active = nil
             startNext()
+        }
+        guard !pending.cancellation.isCanceled else { return }
+        let model = pending.request.request.model.reference
+        if let maximum = contextLimits.maximum(for: model), pending.request.maxSeq > maximum {
+            pending.continuation.finish(throwing: SchedulerError.insufficientMaxSeq(
+                requested: pending.request.maxSeq, actual: maximum
+            ))
             return
         }
         var failure: (any Error)?
@@ -191,7 +202,7 @@ actor Chip {
             failure = error
         }
 
-        if resident?.model.reference == pending.request.request.model.reference {
+        if resident?.model.reference == model {
             setLifetime(pending.request.lifetime)
             if case .seconds(0) = pending.request.lifetime {
                 do { try await unloadResident() } catch {
@@ -199,7 +210,7 @@ actor Chip {
                     if failure == nil { failure = error }
                 }
             } else if failure != nil {
-                try? await unloadResident()
+                do { try await unloadResident() } catch { delayExpiry() }
             }
         }
         if let failure {
@@ -207,14 +218,12 @@ actor Chip {
         } else {
             pending.continuation.finish()
         }
-        active = nil
-        startNext()
     }
 
     private func prepare(_ pending: Pending) async throws {
         let prepared = pending.request
         let request = prepared.request
-        try await unloadFailedLoad()
+        if let failedLoad { throw failedLoad.error }
         if let resident,
            resident.model.reference != request.model.reference || resident.maxSeq < prepared.maxSeq
             || resident.trace != request.trace || resident.traceMB != request.traceMB
@@ -233,11 +242,11 @@ actor Chip {
             do {
                 info = try await engine.load(request.model.reference, options)
                 guard info.maxSeq >= prepared.maxSeq else {
+                    contextLimits.record(info.maxSeq, for: request.model.reference)
                     throw SchedulerError.insufficientMaxSeq(requested: prepared.maxSeq, actual: info.maxSeq)
                 }
             } catch {
-                failedLoad = (request.model.reference, engine)
-                try? await unloadFailedLoad()
+                await cleanUpFailedLoad(request.model.reference, engine: engine, loadError: error)
                 throw error
             }
             let elapsed = started.duration(to: clock.now).components
@@ -259,8 +268,8 @@ actor Chip {
             if resident?.model.reference.name == model {
                 try await unloadResident()
             }
-            if failedLoad?.model.name == model {
-                try await unloadFailedLoad()
+            if let failedLoad, failedLoad.model.name == model {
+                throw failedLoad.error
             }
             continuation.resume()
         } catch {
@@ -270,10 +279,23 @@ actor Chip {
         startNext()
     }
 
-    private func unloadFailedLoad() async throws {
-        guard let failedLoad else { return }
-        try await failedLoad.engine.unload()
-        self.failedLoad = nil
+    private func cleanUpFailedLoad(_ model: ModelRef, engine: any Engine, loadError: any Error) async {
+        failedLoad = (model, loadError)
+        do {
+            try await engine.unload()
+            failedLoad = nil
+        } catch {
+            failedLoad = (model, error)
+            // Keep the chip unavailable until shutdown confirms the old engine has stopped.
+            Task { [weak self] in
+                await engine.shutdown()
+                await self?.finishFailedLoad()
+            }
+        }
+    }
+
+    private func finishFailedLoad() {
+        failedLoad = nil
     }
 
     private func unloadResident(retryImmediately: Bool = true) async throws {

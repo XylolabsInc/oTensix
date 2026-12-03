@@ -105,6 +105,13 @@ actor ServeFakeEngine: Engine {
         thinkingSuffix.removeAll()
     }
 
+    func shutdown() async {
+        loadTask?.cancel()
+        generation.withLock { $0?.task.cancel() }
+        // Finish unloading even if the caller is canceled.
+        _ = await Task { try await unload() }.result
+    }
+
     private func waitForWork() async throws {
         while true {
             try Task.checkCancellation()

@@ -5,6 +5,7 @@ import Synchronization
 
 public actor OTWorkerEngine: Engine {
     private static let ids = Atomic<UInt64>(0)
+    private static let warnedInvalidCancellationTimeout = Atomic(false)
 
     private enum ReplyReceiver {
         case startup
@@ -64,14 +65,20 @@ public actor OTWorkerEngine: Engine {
         self.isolateProcessGroup = isolateProcessGroup
         self.startupTimeout = startupTimeout
         self.shutdownTimeout = shutdownTimeout
-        self.cancellationTimeoutOverride = Self.timeout(from: environment["OTENSIX_CANCEL_TIMEOUT"])
+        self.cancellationTimeoutOverride = Self.timeout(from: environment["OTENSIX_CANCEL_TIMEOUT"], logger: logger)
             ?? cancellationTimeout
     }
 
-    private static func timeout(from value: String?) -> Duration? {
-        guard let value, let seconds = Double(value), seconds > 0, seconds < Double(Int64.max) else { return nil }
-        let timeout = Duration.seconds(seconds)
-        return timeout > .zero ? timeout : nil
+    private static func timeout(from value: String?, logger: Logger) -> Duration? {
+        guard let value else { return nil }
+        if let seconds = Double(value), seconds > 0, seconds < 9_000_000_000 {
+            let timeout = Duration.seconds(seconds)
+            if timeout > .zero { return timeout }
+        }
+        if !warnedInvalidCancellationTimeout.exchange(true, ordering: .relaxed) {
+            logger.warning("Ignoring invalid OTENSIX_CANCEL_TIMEOUT. Expected a positive number of seconds below 9e9.")
+        }
+        return nil
     }
 
     deinit {
@@ -340,6 +347,11 @@ public actor OTWorkerEngine: Engine {
         active.cancelSent = true
         generation = active
         sendCancel(id: active.id)
+        watchCancellation()
+    }
+
+    private func watchCancellation() {
+        cancellationTimer?.cancel()
         let timeout = cancellationTimeoutOverride ?? .seconds(loadedOnSimulator ? 7_200 : 30)
         logger.debug("Waiting up to \(timeout) for worker cancellation.")
         cancellationTimer = watchdog(after: timeout, error: .cancellationTimedOut(timeout))
@@ -355,7 +367,10 @@ public actor OTWorkerEngine: Engine {
         if !active.receivedToken {
             generation?.receivedToken = true
             // The worker can ignore a cancel it reads before starting this request.
-            if active.cancelSent { sendCancel(id: active.id) }
+            if active.cancelSent, !closing {
+                sendCancel(id: active.id)
+                watchCancellation()
+            }
         }
         active.continuation.yield(.token(token))
     }

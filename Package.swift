@@ -12,10 +12,13 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.8.2"),
         .package(url: "https://github.com/swift-server/async-http-client.git", exact: "1.37.1"),
-        .package(url: "https://github.com/apple/swift-crypto.git", exact: "5.2.0"),
+        // 4.x, not 5.x: swift-transformers 1.4.0 accepts swift-crypto 3.0.0 up to (not including) 5.0.0.
+        .package(url: "https://github.com/apple/swift-crypto.git", exact: "4.5.2"),
         .package(url: "https://github.com/hummingbird-project/hummingbird.git", exact: "2.29.0"),
         .package(url: "https://github.com/swiftlang/swift-subprocess.git", exact: "1.0.2"),
         .package(url: "https://github.com/apple/swift-log.git", exact: "1.17.2"),
+        .package(url: "https://github.com/huggingface/swift-transformers.git", exact: "1.4.0"),
+        .package(url: "https://github.com/huggingface/swift-jinja.git", exact: "3.2.1"),
     ],
     targets: [
         .executableTarget(
@@ -35,7 +38,13 @@ let package = Package(
             ]
         ),
         // Tokenizer, chat template, stop ids, <think> split, incremental detokenizer.
-        .target(name: "OTPrompt"),
+        .target(
+            name: "OTPrompt",
+            dependencies: [
+                .product(name: "Tokenizers", package: "swift-transformers"),
+                .product(name: "Jinja", package: "swift-jinja"),
+            ]
+        ),
         // The Engine protocol both engines implement.
         .target(name: "OTEngine"),
         // Path A: the tensix-runner worker process, framing, cancel, health.

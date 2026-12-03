@@ -10,10 +10,10 @@ extension Device {
         let shape: Shape4D = (1, 1, columns, rows)
         switch format {
         case .bf16:
-            let values = try transpose(tensor, rows: Int(rows), columns: Int(columns)) { $0 }
+            let values = try hostTransposed(tensor, rows: Int(rows), columns: Int(columns)) { $0 }
             return try fromHost(bf16: values, shape: shape)
         case .bfp4B, .bfp8B:
-            let values = try transpose(tensor, rows: Int(rows), columns: Int(columns)) {
+            let values = try hostTransposed(tensor, rows: Int(rows), columns: Int(columns)) {
                 Float(bitPattern: UInt32($0) << 16)
             }
             return try fromHost(values, shape: shape, dtype: format)
@@ -37,7 +37,7 @@ private func matrixDimensions(_ tensor: SafetensorsTensor) throws -> (rows: UInt
     return (rows, columns)
 }
 
-private func transpose<Element>(
+private func hostTransposed<Element>(
     _ tensor: SafetensorsTensor, rows: Int, columns: Int, convert: (UInt16) -> Element
 ) throws -> [Element] {
     try tensor.requireBF16()

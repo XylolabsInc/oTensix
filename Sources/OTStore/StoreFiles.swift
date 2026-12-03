@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+import Foundation
+#if canImport(Glibc)
+import Glibc
+#else
+import Darwin
+#endif
+
+func withStoreLock<T>(in folder: URL, exclusive: Bool, _ body: () async throws -> T) async throws -> T {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let lock = folder.appendingPathComponent(".lock")
+    let fd = open(lock.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o666)
+    guard fd >= 0 else { throw fileError("open store lock", lock) }
+    defer { _ = close(fd) }
+
+    let mode = (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB
+    while flock(fd, mode) == -1 {
+        switch errno {
+        case EINTR:
+            continue
+        case EWOULDBLOCK:
+            try await Task.sleep(for: .milliseconds(100))
+        default:
+            throw fileError("lock store", lock)
+        }
+    }
+    try Task.checkCancellation()
+    return try await body()
+}
+
+func atomicRename(_ source: URL, to destination: URL) throws {
+    guard rename(source.path, destination.path) == 0 else {
+        throw fileError("rename \(source.path) to", destination)
+    }
+}
+
+private func fileError(_ action: String, _ url: URL) -> StoreError {
+    let reason = String(cString: strerror(errno))
+    return StoreError("Could not \(action) \(url.path): \(reason).")
+}
+
+func attributesIfPresent(_ url: URL) throws -> [FileAttributeKey: Any]? {
+    do {
+        return try FileManager.default.attributesOfItem(atPath: url.path)
+    } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+        return nil
+    }
+}
+
+func removeIfPresent(_ url: URL) throws {
+    do {
+        try FileManager.default.removeItem(at: url)
+    } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+        return
+    }
+}
+
+func children(of directory: URL) throws -> [URL] {
+    do {
+        return try FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey]
+        )
+    } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+        return []
+    }
+}
+
+func replaceModelDirectory(_ directory: URL, with replacement: URL?, commit: () throws -> Void) throws {
+    let fm = FileManager.default
+    let backup = directory.deletingLastPathComponent()
+        .appendingPathComponent(".backup-" + UUID().uuidString, isDirectory: true)
+    let hadDirectory = try attributesIfPresent(directory) != nil
+    if hadDirectory {
+        try atomicRename(directory, to: backup)
+    }
+    var installed: URL?
+    do {
+        if let replacement {
+            try atomicRename(replacement, to: directory)
+            installed = replacement
+        }
+        try commit()
+    } catch {
+        if let installed {
+            try atomicRename(directory, to: installed)
+        }
+        if hadDirectory {
+            try atomicRename(backup, to: directory)
+        }
+        throw error
+    }
+    if hadDirectory {
+        try? fm.removeItem(at: backup)
+    }
+}

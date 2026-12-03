@@ -78,6 +78,89 @@ int32_t otx_silu(const otx_tensor* input, otx_tensor** out);
 int32_t otx_embedding(const otx_tensor* indices, const otx_tensor* weight, otx_layout layout, otx_tensor** out);
 int32_t otx_argmax(const otx_tensor* input, bool keepdim, otx_tensor** out);
 
+// Qwen3 layout, attention and trace
+
+// Each successful tensor output transfers ownership of a handle, even for a view.
+enum { OTX_INT32 = 5 };
+
+typedef struct {
+    const uint32_t* dims;
+    size_t rank;
+} otx_dims;
+
+typedef struct {
+    uint32_t start_x, start_y, end_x, end_y;
+} otx_core_range;
+
+typedef int32_t otx_memory_kind;
+enum { OTX_DRAM_INTERLEAVED = 0, OTX_L1_INTERLEAVED = 1, OTX_L1_HEIGHT_SHARDED = 2 };
+
+// Height sharding uses the supplied per-core shape and row-major core order.
+typedef struct {
+    otx_memory_kind kind;
+    uint32_t shard_height, shard_width;
+    const otx_core_range* ranges;
+    size_t range_count;
+} otx_memory_config;
+
+// Integer uploads preserve rank (positions are [users], page tables are [users, blocks]).
+// Indices and page tables use row-major layout in interleaved DRAM.
+int32_t otx_from_host_int32(otx_dev* device, const int32_t* data, size_t count, otx_dims shape, otx_tensor** out);
+int32_t otx_from_host_uint32(otx_dev* device, const uint32_t* data, size_t count, otx_dims shape, otx_tensor** out);
+// Pass NULL and zero capacity to query the element count, as in otx_to_host.
+int32_t otx_to_host_int32(const otx_tensor* tensor, int32_t* data, size_t capacity, size_t* count);
+
+// Shapes and index vectors have rank 1 through 4. Use {NULL, 0} to infer the padded
+// shape. Slice end indices are exclusive, with unit stride. All arrays are borrowed.
+int32_t otx_reshape(const otx_tensor* input, otx_dims logical, otx_dims padded, otx_tensor** out);
+int32_t otx_slice(const otx_tensor* input, otx_dims begins, otx_dims ends, otx_tensor** out);
+int32_t otx_concat(const otx_tensor* const* inputs, size_t count, int32_t dim, otx_tensor** out);
+int32_t otx_transpose(const otx_tensor* input, int32_t dim1, int32_t dim2, otx_tensor** out);
+int32_t otx_unsqueeze_to_4d(const otx_tensor* input, otx_tensor** out);
+int32_t otx_to_layout(const otx_tensor* input, otx_layout layout, otx_tensor** out);
+int32_t otx_to_memory_config(const otx_tensor* input, otx_memory_config memory, otx_tensor** out);
+int32_t otx_typecast(const otx_tensor* input, otx_dtype dtype, otx_tensor** out);
+// Writes into an existing destination. Both handles remain owned by the caller.
+int32_t otx_copy(const otx_tensor* source, otx_tensor* destination);
+int32_t otx_interleaved_to_sharded(const otx_tensor* input, otx_memory_config memory, otx_tensor** out);
+int32_t otx_sharded_to_interleaved(const otx_tensor* input, otx_memory_kind memory, otx_tensor** out);
+
+typedef struct {
+    uint32_t q_chunk_size, k_chunk_size;  // Uses the input device's compute grid.
+    bool exp_approx_mode;
+} otx_sdpa_program_config;
+
+int32_t otx_nlp_create_qkv_heads(
+    const otx_tensor* fused, uint32_t num_heads, uint32_t num_kv_heads, bool transpose_k_heads,
+    otx_tensor** q, otx_tensor** k, otx_tensor** v);
+int32_t otx_nlp_create_qkv_heads_decode(
+    const otx_tensor* fused, uint32_t num_heads, uint32_t num_kv_heads, otx_memory_config memory,
+    otx_tensor** q, otx_tensor** k, otx_tensor** v);
+int32_t otx_nlp_concat_heads(const otx_tensor* input, otx_tensor** out);
+int32_t otx_nlp_concat_heads_decode(const otx_tensor* input, uint32_t num_heads, otx_tensor** out);
+int32_t otx_rotary_embedding_hf(
+    const otx_tensor* input, const otx_tensor* cos, const otx_tensor* sin, bool is_decode_mode, otx_tensor** out);
+// Both cache ops update the supplied cache in place.
+int32_t otx_paged_fill_cache(
+    otx_tensor* cache, const otx_tensor* input, const otx_tensor* page_table, uint32_t batch_idx);
+int32_t otx_paged_update_cache(
+    otx_tensor* cache, const otx_tensor* input, const otx_tensor* update_idxs, const otx_tensor* page_table);
+int32_t otx_scaled_dot_product_attention(
+    const otx_tensor* q, const otx_tensor* k, const otx_tensor* v, bool is_causal, float scale,
+    otx_compute_config compute, otx_sdpa_program_config program, otx_tensor** out);
+// Pass zero for sliding_window_size to attend over the full prefix.
+int32_t otx_paged_scaled_dot_product_attention_decode(
+    const otx_tensor* q, const otx_tensor* k, const otx_tensor* v, const otx_tensor* page_table,
+    const otx_tensor* cur_pos, float scale, uint32_t sliding_window_size,
+    otx_compute_config compute, otx_sdpa_program_config program, otx_tensor** out);
+
+// Release traces before closing their device. Trace capture and replay require a card.
+typedef uint32_t otx_trace_id;
+int32_t otx_begin_trace_capture(otx_dev* device, uint8_t cq_id, otx_trace_id* out);
+int32_t otx_end_trace_capture(otx_dev* device, otx_trace_id trace, uint8_t cq_id);
+int32_t otx_execute_trace(otx_dev* device, otx_trace_id trace, uint8_t cq_id, bool blocking);
+int32_t otx_release_trace(otx_dev* device, otx_trace_id trace);
+
 #ifdef __cplusplus
 }
 #endif

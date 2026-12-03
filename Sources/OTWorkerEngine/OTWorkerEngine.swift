@@ -6,156 +6,101 @@ import Synchronization
 public actor OTWorkerEngine: Engine {
     private static let ids = Atomic<UInt64>(0)
 
-    private final class ConsumerState: Sendable {
-        private let terminated = Atomic<Bool>(false)
-
-        func terminate() { terminated.store(true, ordering: .relaxed) }
-        var isTerminated: Bool { terminated.load(ordering: .relaxed) }
+    private enum ReplyReceiver {
+        case startup
+        case caller(UUID, CheckedContinuation<WorkerReply, any Error>)
+        case abandoned
+        case loadCleanup
     }
 
     private struct Pending {
         let expected: ReplyType
-        let continuation: CheckedContinuation<WorkerReply, any Error>
-    }
-
-    private struct Generation {
-        let number: UInt64
-        let id: String
-        let continuation: AsyncThrowingStream<TokenEvent, any Error>.Continuation
-        let consumer: ConsumerState
-        var cancelSent = false
-    }
-
-    private struct TurnWaiter {
-        let id: UUID
-        let continuation: CheckedContinuation<Void, any Error>
+        var receiver: ReplyReceiver
     }
 
     private let python: String
     private let logger: Logger
+    private let isolateProcessGroup: Bool
+    private let startupTimeout: Duration
+    private let shutdownTimeout: Duration
     private let cancellationTimeout: Duration
-    private var outgoing: AsyncStream<[UInt8]>.Continuation?
-    private var killWorker: AsyncStream<Void>.Continuation?
-    private var processTask: Task<Void, Never>?
-    private var startupTask: Task<WorkerHello, any Error>?
-    private var pending = [Pending]()
-    private var generation: Generation?
+    private let preparing = Mutex<[WorkerGeneration]>([])
+
+    private var process: WorkerProcess?
+    private var outgoing: AsyncStream<[UInt8]>.Continuation? { process?.input }
+    private var startupHello: WorkerHello?
+    private var helloTimer: Task<Void, Never>?
+    private var shutdownTimer: Task<Void, Never>?
+    private var pending: Pending?
+    private var generation: WorkerGeneration?
     private var cancellationTimer: Task<Void, Never>?
     private var operationInProgress = false
-    private var turnWaiters: [TurnWaiter] = []
+    private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var stderrLines = [String]()
     private var issue: String?
     private var terminalError: WorkerEngineError?
     private var closing = false
 
-    /// Cancellation drains the worker's `done` or `error` frame. If the timeout
-    /// expires first, the worker is killed and waiting calls fail; the next load
-    /// starts a new worker.
-    public init(logger: Logger = Logger(label: "otensix.worker"), cancellationTimeout: Duration = .seconds(30)) {
-        precondition(cancellationTimeout > .zero, "cancellationTimeout must be positive")
+    /// Use `isolateProcessGroup` when the parent handles terminal interrupts itself.
+    public init(
+        logger: Logger = Logger(label: "otensix.worker"),
+        cancellationTimeout: Duration = .seconds(30),
+        startupTimeout: Duration = .seconds(120),
+        shutdownTimeout: Duration = .seconds(30),
+        isolateProcessGroup: Bool = false
+    ) {
+        precondition(startupTimeout > .zero && shutdownTimeout > .zero && cancellationTimeout > .zero)
         self.python = ProcessInfo.processInfo.environment["OTENSIX_PYTHON"] ?? "python3"
         self.logger = logger
+        self.isolateProcessGroup = isolateProcessGroup
+        self.startupTimeout = startupTimeout
+        self.shutdownTimeout = shutdownTimeout
         self.cancellationTimeout = cancellationTimeout
     }
 
     deinit {
-        outgoing?.finish()
-        killWorker?.finish()
+        process?.closeInput()
+        process?.reapAfterEOF(within: shutdownTimeout)
     }
 
     @discardableResult
     public func start() async throws -> WorkerHello {
-        if let terminalError { throw terminalError }
-        guard !closing else { throw WorkerEngineError.closed }
-        if startupTask == nil {
-            let (input, continuation) = AsyncStream<[UInt8]>.makeStream()
-            let (kill, killContinuation) = AsyncStream<Void>.makeStream()
-            outgoing = continuation
-            killWorker = killContinuation
-            let python = self.python
-            processTask = Task.detached { [weak self] in
-                await WorkerProcess.run(
-                    python: python,
-                    input: input,
-                    inputContinuation: continuation,
-                    kill: kill,
-                    killContinuation: killContinuation,
-                    receive: { [weak self] frame in try await self?.receive(frame) },
-                    stderr: { [weak self] line in await self?.recordStderr(line) },
-                    issue: { [weak self] message in await self?.recordIssue(message) },
-                    exited: { [weak self] result in await self?.processExited(result) }
-                )
-            }
-            startupTask = Task {
-                do {
-                    return try await self.requestHello()
-                } catch {
-                    self.outgoing?.finish()
-                    throw error
-                }
-            }
+        while true {
+            try Task.checkCancellation()
+            if let terminalError { throw terminalError }
+            guard !closing else { throw WorkerEngineError.closed }
+            if process == nil { try launch() }
+            if let startupHello, outgoing != nil { return startupHello }
+            try await waitForChange()
         }
-        let hello = try await startupTask!.value
-        if let terminalError { throw terminalError }
-        guard !closing else { throw WorkerEngineError.closed }
-        return hello
     }
 
     public func hello() async throws -> WorkerHello {
         try await acquireTurn()
         defer { releaseTurn() }
         _ = try await start()
-        return try await requestHello()
+        let reply = try await request(WorkerRequest(type: .hello, proto: 1), expecting: .hello)
+        guard case .hello(let hello) = reply else { throw unexpectedReply(reply.type) }
+        return hello
     }
 
+    /// If a canceled load succeeds, the worker unloads it before later requests.
     public func load(_ model: ModelRef, _ options: LoadOptions) async throws -> LoadInfo {
         try await acquireTurn()
         defer { releaseTurn() }
-        if case .cancellationTimedOut = terminalError {
+        if terminalError != nil {
+            while process != nil { try await waitForChange() }
+            try Task.checkCancellation()
+            guard !closing else { throw WorkerEngineError.closed }
             terminalError = nil
-            startupTask = nil
-            processTask = nil
-            outgoing = nil
-            killWorker = nil
-            stderrLines.removeAll()
-            issue = nil
         }
         _ = try await start()
         let reply = try await request(WorkerRequest(
             type: .load, dir: model.exportDir, maxSeq: options.maxSeq, trace: options.trace,
             traceMB: options.traceMB, deviceID: options.deviceID, kernels: options.kernels
         ), expecting: .loaded)
-        guard let family = reply.family, let maxSeq = reply.maxSeq, let seconds = reply.seconds,
-              let device = reply.device, device.grid.count == 2 else {
-            throw WorkerEngineError.protocolViolation("loaded reply is missing required fields")
-        }
-        return LoadInfo(family: family, maxSeq: maxSeq, seconds: seconds, device: device)
-    }
-
-    nonisolated public func generate(
-        _ ids: [UInt32], _ params: GenerateParams
-    ) -> AsyncThrowingStream<TokenEvent, any Error> {
-        let number = Self.ids.add(1, ordering: .relaxed).newValue
-        let (stream, continuation) = AsyncThrowingStream<TokenEvent, any Error>.makeStream()
-        let consumer = ConsumerState()
-        let task = Task {
-            await self.beginGeneration(
-                number: number, ids: ids, params: params, consumer: consumer, continuation: continuation
-            )
-        }
-        continuation.onTermination = { @Sendable termination in
-            if case .cancelled = termination {
-                consumer.terminate()
-                task.cancel()
-                Task { await self.cancelGeneration(number: number) }
-            }
-        }
-        return stream
-    }
-
-    public func cancel() {
-        guard let number = generation?.number else { return }
-        cancelGeneration(number: number)
+        guard case .loaded(let info) = reply else { throw unexpectedReply(reply.type) }
+        return info
     }
 
     public func encode(_ text: String) async throws -> [UInt32] {
@@ -163,7 +108,7 @@ public actor OTWorkerEngine: Engine {
         defer { releaseTurn() }
         _ = try await start()
         let reply = try await request(WorkerRequest(type: .encode, text: text), expecting: .encoded)
-        guard let ids = reply.ids else { throw WorkerEngineError.protocolViolation("encoded reply has no ids") }
+        guard case .encoded(let ids) = reply else { throw unexpectedReply(reply.type) }
         return ids
     }
 
@@ -172,7 +117,7 @@ public actor OTWorkerEngine: Engine {
         defer { releaseTurn() }
         _ = try await start()
         let reply = try await request(WorkerRequest(type: .render, messages: messages, think: think), expecting: .rendered)
-        guard let text = reply.text else { throw WorkerEngineError.protocolViolation("rendered reply has no text") }
+        guard case .rendered(let text) = reply else { throw unexpectedReply(reply.type) }
         return text
     }
 
@@ -184,34 +129,8 @@ public actor OTWorkerEngine: Engine {
         _ = try await request(WorkerRequest(type: .unload), expecting: .unloaded)
     }
 
-    public func shutdown() async {
-        guard !closing else {
-            await processTask?.value
-            return
-        }
-        closing = true
-        if let number = generation?.number { cancelGeneration(number: number) }
-        if let outgoing, let frame = try? FrameCodec.encode(WorkerRequest(type: .exit)) {
-            outgoing.yield(frame)
-            outgoing.finish()
-        }
-        await processTask?.value
-    }
-
-    private func requestHello() async throws -> WorkerHello {
-        let reply = try await request(WorkerRequest(type: .hello, proto: 1), expecting: .hello)
-        guard let proto = reply.proto, let runner = reply.tensixRunner, let ttnn = reply.ttnn,
-              reply.device.map({ $0.grid.count == 2 }) ?? true else {
-            throw WorkerEngineError.protocolViolation("hello reply is missing required fields")
-        }
-        guard proto == 1 else {
-            throw WorkerEngineError.protocolViolation("expected protocol 1, received \(proto)")
-        }
-        return WorkerHello(proto: proto, tensixRunner: runner, ttnn: ttnn, device: reply.device)
-    }
-
     private func acquireTurn(forGeneration: Bool = false) async throws {
-        while operationInProgress || generation != nil {
+        while operationInProgress || pending != nil || generation != nil {
             try Task.checkCancellation()
             if let active = generation {
                 if active.consumer.isTerminated {
@@ -220,18 +139,7 @@ public actor OTWorkerEngine: Engine {
                     throw WorkerEngineError.alreadyGenerating
                 }
             }
-            let id = UUID()
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                    if Task.isCancelled {
-                        continuation.resume(throwing: CancellationError())
-                    } else {
-                        turnWaiters.append(TurnWaiter(id: id, continuation: continuation))
-                    }
-                }
-            } onCancel: {
-                Task { await self.cancelTurnWaiter(id) }
-            }
+            try await waitForChange()
         }
         try Task.checkCancellation()
         operationInProgress = true
@@ -239,170 +147,331 @@ public actor OTWorkerEngine: Engine {
 
     private func releaseTurn() {
         operationInProgress = false
-        resumeTurnWaiters()
+        resumeWaiters()
     }
 
-    private func cancelTurnWaiter(_ id: UUID) {
-        guard let index = turnWaiters.firstIndex(where: { $0.id == id }) else { return }
-        turnWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
+    private func waitForChange() async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    waiters[id] = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id) }
+        }
     }
 
-    private func resumeTurnWaiters(throwing error: (any Error)? = nil) {
-        let waiters = turnWaiters
-        turnWaiters.removeAll()
-        for waiter in waiters {
-            if let error { waiter.continuation.resume(throwing: error) } else { waiter.continuation.resume() }
+    private func cancelWaiter(_ id: UUID) {
+        waiters.removeValue(forKey: id)?.resume(throwing: CancellationError())
+    }
+
+    private func resumeWaiters(throwing error: (any Error)? = nil) {
+        let ready = waiters
+        waiters.removeAll()
+        for waiter in ready.values {
+            if let error { waiter.resume(throwing: error) } else { waiter.resume() }
         }
     }
 
     private func request(_ request: WorkerRequest, expecting: ReplyType) async throws -> WorkerReply {
+        try Task.checkCancellation()
         if let terminalError { throw terminalError }
         guard !closing, let outgoing else { throw WorkerEngineError.closed }
         let frame = try FrameCodec.encode(request)
-        return try await withCheckedThrowingContinuation { continuation in
-            pending.append(Pending(expected: expecting, continuation: continuation))
-            if case .terminated = outgoing.yield(frame) {
-                pending.removeLast()
-                Task {
-                    await processTask?.value
-                    continuation.resume(throwing: terminalError ?? WorkerEngineError.closed)
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
                 }
+                pending = Pending(expected: expecting, receiver: .caller(id, continuation))
+                if expecting == .hello { watchHello() }
+                outgoing.yield(frame)
             }
+        } onCancel: {
+            Task { await self.abandonRequest(id) }
         }
     }
 
-    private func beginGeneration(
-        number: UInt64, ids: [UInt32], params: GenerateParams,
-        consumer: ConsumerState,
-        continuation: AsyncThrowingStream<TokenEvent, any Error>.Continuation
-    ) async {
+    private func abandonRequest(_ id: UUID) {
+        guard case .caller(let caller, let continuation) = pending?.receiver, caller == id else { return }
+        // Keep the request's place in the protocol until its reply is consumed.
+        pending?.receiver = .abandoned
+        continuation.resume(throwing: CancellationError())
+    }
+
+    private func completeRequest(_ result: Result<WorkerReply, WorkerEngineError>) {
+        let type = (try? result.get())?.type ?? .error
+        guard let pending, type == .error || type == pending.expected else {
+            _ = unexpectedReply(type)
+            return
+        }
+        if pending.expected == .hello {
+            helloTimer?.cancel()
+            helloTimer = nil
+        }
+        self.pending = nil
+        switch pending.receiver {
+        case .startup:
+            switch result {
+            case .success(.hello(let hello)): startupHello = hello
+            case .success(let reply): _ = unexpectedReply(reply.type)
+            case .failure(let error): fail(error)
+            }
+        case .caller(_, let continuation):
+            continuation.resume(with: result)
+        case .abandoned:
+            if case .success(.loaded) = result, !closing, let outgoing {
+                guard let frame = try? FrameCodec.encode(WorkerRequest(type: .unload)) else {
+                    fail(.protocolViolation("could not send unload after a canceled load"))
+                    return
+                }
+                self.pending = Pending(expected: .unloaded, receiver: .loadCleanup)
+                outgoing.yield(frame)
+                return
+            }
+        case .loadCleanup:
+            if case .failure(let error) = result { fail(error) }
+        }
+        resumeWaiters()
+    }
+
+    private func unexpectedReply(_ type: ReplyType) -> WorkerEngineError {
+        let error = WorkerEngineError.protocolViolation("unexpected \(type.rawValue) reply")
+        fail(error)
+        return error
+    }
+
+    nonisolated public func generate(
+        _ ids: [UInt32], _ params: GenerateParams
+    ) -> AsyncThrowingStream<TokenEvent, any Error> {
+        let number = Self.ids.add(1, ordering: .relaxed).newValue
+        let (stream, continuation) = AsyncThrowingStream<TokenEvent, any Error>.makeStream()
+        let request = WorkerGeneration(number: number, promptCount: ids.count, continuation: continuation)
+        let consumer = request.consumer
+        preparing.withLock { $0.append(request) }
+        let task = Task { await self.beginGeneration(request, ids: ids, params: params) }
+        continuation.onTermination = { @Sendable termination in
+            if case .cancelled = termination {
+                consumer.terminate()
+                Task { await self.cancelGeneration(number: number) }
+            }
+            task.cancel()
+        }
+        return stream
+    }
+
+    /// Cancel the active generation or a submitted generation waiting to start.
+    public func cancel() {
+        if let active = generation {
+            cancelGeneration(number: active.number)
+            return
+        }
+        let request = preparing.withLock { requests -> WorkerGeneration? in
+            guard let index = requests.firstIndex(where: { !$0.consumer.isTerminated }) else { return nil }
+            return requests.remove(at: index)
+        }
+        request?.finishBeforeSending()
+    }
+
+    private func beginGeneration(_ request: WorkerGeneration, ids: [UInt32], params: GenerateParams) async {
+        guard preparing.withLock({ $0.contains { $0.number == request.number } }) else { return }
         do {
             try await acquireTurn(forGeneration: true)
             defer { releaseTurn() }
             _ = try await start()
             try Task.checkCancellation()
             guard !closing, let outgoing else { throw terminalError ?? WorkerEngineError.closed }
-            let id = "r\(number)"
             let frame = try FrameCodec.encode(WorkerRequest(
-                type: .generate, id: id, tokens: ids, maxNew: params.maxNew, stopIDs: params.stopIDs
+                type: .generate, id: request.id, tokens: ids, maxNew: params.maxNew, stopIDs: params.stopIDs
             ))
-            generation = Generation(number: number, id: id, continuation: continuation, consumer: consumer)
-            if case .terminated = outgoing.yield(frame) {
-                generation = nil
-                await processTask?.value
-                throw terminalError ?? WorkerEngineError.closed
-            }
+            guard removePreparing(request.number) != nil else { return }
+            generation = request
+            outgoing.yield(frame)
         } catch {
-            continuation.finish(throwing: error)
+            removePreparing(request.number)?.continuation.finish(throwing: error)
+        }
+    }
+
+    private func removePreparing(_ number: UInt64) -> WorkerGeneration? {
+        preparing.withLock { requests in
+            guard let index = requests.firstIndex(where: { $0.number == number }) else { return nil }
+            return requests.remove(at: index)
         }
     }
 
     private func cancelGeneration(number: UInt64) {
-        guard var active = generation, active.number == number, !active.cancelSent,
-              let outgoing, let frame = try? FrameCodec.encode(WorkerRequest(type: .cancel, id: active.id)) else { return }
+        guard !closing, outgoing != nil,
+              var active = generation, active.number == number, !active.cancelSent else { return }
         active.cancelSent = true
         generation = active
-        outgoing.yield(frame)
-        let timeout = cancellationTimeout
-        cancellationTimer = Task { [weak self] in
-            do { try await Task.sleep(for: timeout) } catch { return }
-            await self?.cancellationExpired(number: number)
+        sendCancel(id: active.id)
+        cancellationTimer = watchdog(after: cancellationTimeout, error: .cancellationTimedOut(cancellationTimeout))
+    }
+
+    private func sendCancel(id: String) {
+        if let frame = try? FrameCodec.encode(WorkerRequest(type: .cancel, id: id)) {
+            outgoing?.yield(frame)
         }
     }
 
-    private func cancellationExpired(number: UInt64) {
-        guard generation?.number == number, generation?.cancelSent == true else { return }
-        terminalError = .cancellationTimedOut(cancellationTimeout)
-        killWorker?.yield(())
+    private func emitToken(_ token: UInt32, to active: WorkerGeneration) {
+        if !active.receivedToken {
+            generation?.receivedToken = true
+            // The worker can ignore a cancel it reads before starting this request.
+            if active.cancelSent { sendCancel(id: active.id) }
+        }
+        active.continuation.yield(.token(token))
     }
 
     private func finishGeneration() {
         generation = nil
         cancellationTimer?.cancel()
         cancellationTimer = nil
-        resumeTurnWaiters()
+        resumeWaiters()
     }
 
-    private func receive(_ frame: IncomingFrame) throws {
-        if case .cancellationTimedOut = terminalError { return }
+    private func receive(_ frame: IncomingFrame) {
+        guard terminalError == nil else { return }
         switch frame {
         case .token(let number, let token):
             guard let active = generation, active.number == number else {
-                throw WorkerEngineError.protocolViolation("token has an unknown generation id")
+                fail(.protocolViolation("token has an unknown generation id"))
+                return
             }
-            active.continuation.yield(.token(token))
-        case .reply(let reply):
-            try receive(reply)
-        }
-    }
-
-    private func receive(_ reply: WorkerReply) throws {
-        switch reply.type {
-        case .token:
-            guard let active = generation, reply.id == active.id, let token = reply.token else {
-                throw WorkerEngineError.protocolViolation("token has an invalid generation id or value")
+            emitToken(token, to: active)
+        case .reply(.token(let id, let token)):
+            guard let active = generation, active.id == id else {
+                fail(.protocolViolation("token has an unknown generation id"))
+                return
             }
-            active.continuation.yield(.token(token))
-        case .done:
-            guard let active = generation, reply.id == active.id, let reason = reply.reason,
-                  let nPrompt = reply.nPrompt, let nNew = reply.nNew, let prefill = reply.prefillS,
-                  let decode = reply.decodeS, let cpu = reply.cpuS else {
-                throw WorkerEngineError.protocolViolation("done has invalid fields or generation id")
+            emitToken(token, to: active)
+        case .reply(.done(let id, let done)):
+            guard let active = generation, active.id == id else {
+                fail(.protocolViolation("done has an unknown generation id"))
+                return
             }
             finishGeneration()
-            active.continuation.yield(.done(DoneInfo(
-                reason: reason, nPrompt: nPrompt, nNew: nNew, prefillS: prefill, decodeS: decode, cpuS: cpu
-            )))
+            active.continuation.yield(.done(done))
             active.continuation.finish()
-        case .error:
-            guard let kind = reply.kind, let message = reply.msg else {
-                throw WorkerEngineError.protocolViolation("error reply is missing kind or msg")
+        case .reply(.error(let id?, let error)):
+            guard let active = generation, active.id == id else {
+                fail(.protocolViolation("error has an unknown generation id"))
+                return
             }
-            let error = WorkerEngineError.worker(kind: kind, message: message)
-            if let id = reply.id {
-                guard let active = generation, active.id == id else {
-                    throw WorkerEngineError.protocolViolation("error has an unknown generation id")
-                }
-                finishGeneration()
-                active.continuation.finish(throwing: error)
-            } else {
-                guard !pending.isEmpty else { throw WorkerEngineError.protocolViolation("unexpected error reply") }
-                pending.removeFirst().continuation.resume(throwing: error)
-            }
-        default:
-            guard let first = pending.first, first.expected == reply.type else {
-                throw WorkerEngineError.protocolViolation("unexpected \(reply.type.rawValue) reply")
-            }
-            pending.removeFirst().continuation.resume(returning: reply)
+            finishGeneration()
+            active.continuation.finish(throwing: error)
+        case .reply(.error(nil, let error)):
+            completeRequest(.failure(error))
+        case .reply(let reply):
+            completeRequest(.success(reply))
         }
     }
 
-    private func recordStderr(_ line: String) {
-        logger.warning("worker: \(line)")
-        stderrLines.append(line)
-        if stderrLines.count > 20 { stderrLines.removeFirst() }
+    public func shutdown() async {
+        if !closing {
+            closing = true
+            cancellationTimer?.cancel()
+            cancellationTimer = nil
+            if let active = generation, !active.cancelSent { sendCancel(id: active.id) }
+            if let frame = try? FrameCodec.encode(WorkerRequest(type: .exit)) { outgoing?.yield(frame) }
+            process?.closeInput()
+            watchExit()
+        }
+        await process?.task.value
     }
 
-    private func recordIssue(_ message: String) {
-        if issue == nil { issue = message }
+    private func launch() throws {
+        let hello = try FrameCodec.encode(WorkerRequest(type: .hello, proto: 1))
+        startupHello = nil
+        stderrLines.removeAll()
+        issue = nil
+        pending = Pending(expected: .hello, receiver: .startup)
+        process = WorkerProcess(python: python, isolateProcessGroup: isolateProcessGroup) { [weak self] event in
+            await self?.receive(event)
+        }
+        outgoing?.yield(hello)
+        watchHello()
+    }
+
+    private func watchHello() {
+        helloTimer = watchdog(after: startupTimeout, error: .helloTimedOut(startupTimeout))
+    }
+
+    private func watchExit() {
+        guard process != nil, terminalError == nil, shutdownTimer == nil else { return }
+        shutdownTimer = watchdog(after: shutdownTimeout, error: .shutdownTimedOut(shutdownTimeout))
+    }
+
+    private func watchdog(after timeout: Duration, error: WorkerEngineError) -> Task<Void, Never> {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        return Task { [weak self] in
+            do { try await clock.sleep(until: deadline) } catch { return }
+            await self?.watchdogExpired(error)
+        }
+    }
+
+    private func watchdogExpired(_ error: WorkerEngineError) {
+        guard !Task.isCancelled, terminalError == nil else { return }
+        if case .shutdownTimedOut = error { logger.warning("\(error)") }
+        fail(error)
+    }
+
+    private func receive(_ event: WorkerProcess.Event) {
+        switch event {
+        case .frame(let frame): receive(frame)
+        case .stderr(let line):
+            logger.warning("worker: \(line)")
+            stderrLines.append(line)
+            if stderrLines.count > 20 { stderrLines.removeFirst() }
+        case .pipeClosed(let detail):
+            if issue == nil { issue = detail }
+            process?.closeInput()
+            watchExit()
+        case .protocolError(let error): fail(error)
+        case .exited(let result): processExited(result)
+        }
     }
 
     private func processExited(_ result: Result<String, any Error>) {
-        let error: WorkerEngineError
-        switch result {
-        case .success(let status): error = .exited(status: status, stderr: stderrLines, detail: issue)
-        case .failure(let cause): error = .launchFailed(String(describing: cause))
+        process = nil
+        if terminalError != nil {
+            resumeWaiters()
+            return
         }
-        let failure = terminalError ?? error
-        terminalError = failure
-        outgoing?.finish()
-        killWorker?.finish()
+        switch result {
+        case .success(let status): fail(.exited(status: status, stderr: stderrLines, detail: issue))
+        case .failure(let cause): fail(.launchFailed(String(describing: cause)))
+        }
+    }
+
+    private func fail(_ error: WorkerEngineError) {
+        guard terminalError == nil else { return }
+        terminalError = error
+        process?.closeInput()
+        process?.terminate(immediately: error.isCancellationTimeout)
+        helloTimer?.cancel()
+        helloTimer = nil
+        shutdownTimer?.cancel()
+        shutdownTimer = nil
         cancellationTimer?.cancel()
         cancellationTimer = nil
-        for request in pending { request.continuation.resume(throwing: failure) }
-        pending.removeAll()
-        generation?.continuation.finish(throwing: failure)
+        if case .caller(_, let continuation) = pending?.receiver { continuation.resume(throwing: error) }
+        pending = nil
+        let queued = preparing.withLock { requests in
+            let queued = requests
+            requests.removeAll()
+            return queued
+        }
+        for request in queued { request.continuation.finish(throwing: error) }
+        generation?.continuation.finish(throwing: error)
         generation = nil
-        resumeTurnWaiters(throwing: failure)
+        resumeWaiters(throwing: error)
     }
 }

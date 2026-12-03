@@ -44,35 +44,80 @@ struct WorkerRequest: Codable, Sendable {
     }
 }
 
-enum ReplyType: String, Codable, Sendable {
+enum ReplyType: String, Decodable, Sendable {
     case hello, loaded, token, done, error, encoded, rendered, unloaded
 }
 
-struct WorkerReply: Codable, Sendable {
-    let type: ReplyType
-    let proto: Int?
-    let tensixRunner: String?
-    let ttnn: String?
-    let device: DeviceInfo?
-    let family: String?
-    let maxSeq: Int?
-    let seconds: Double?
-    let id: String?
-    let token: UInt32?
-    let reason: DoneInfo.Reason?
-    let nPrompt: Int?
-    let nNew: Int?
-    let prefillS: Double?
-    let decodeS: Double?
-    let cpuS: Double?
-    let kind: String?
-    let msg: String?
-    let ids: [UInt32]?
-    let text: String?
+enum WorkerReply: Decodable, Sendable {
+    case hello(WorkerHello)
+    case loaded(LoadInfo)
+    case token(id: String, UInt32)
+    case done(id: String, DoneInfo)
+    case error(id: String?, WorkerEngineError)
+    case encoded([UInt32])
+    case rendered(String)
+    case unloaded
+
+    var type: ReplyType {
+        switch self {
+        case .hello: .hello
+        case .loaded: .loaded
+        case .token: .token
+        case .done: .done
+        case .error: .error
+        case .encoded: .encoded
+        case .rendered: .rendered
+        case .unloaded: .unloaded
+        }
+    }
 
     private enum CodingKeys: String, CodingKey {
         case type, proto, tensixRunner = "tensix_runner", ttnn, device, family, maxSeq = "max_seq", seconds
-        case id, token = "t", reason, nPrompt = "n_prompt", nNew = "n_new", prefillS = "prefill_s"
-        case decodeS = "decode_s", cpuS = "cpu_s", kind, msg, ids, text
+        case id, token = "t", kind, msg, ids, text
+    }
+
+    init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        switch try fields.decode(ReplyType.self, forKey: .type) {
+        case .hello:
+            let proto = try fields.decode(Int.self, forKey: .proto)
+            guard proto == 1 else {
+                throw WorkerEngineError.protocolViolation("expected protocol 1, received \(proto)")
+            }
+            let device = try fields.decode(DeviceInfo?.self, forKey: .device)
+            if let device, device.grid.count != 2 {
+                throw WorkerEngineError.protocolViolation("hello has an invalid device grid")
+            }
+            self = .hello(WorkerHello(
+                proto: proto, tensixRunner: try fields.decode(String.self, forKey: .tensixRunner),
+                ttnn: try fields.decode(String.self, forKey: .ttnn), device: device
+            ))
+        case .loaded:
+            let device = try fields.decode(DeviceInfo.self, forKey: .device)
+            let maxSeq = try fields.decode(Int.self, forKey: .maxSeq)
+            let seconds = try fields.decode(Double.self, forKey: .seconds)
+            guard device.grid.count == 2, maxSeq > 0, seconds >= 0 else {
+                throw WorkerEngineError.protocolViolation("loaded has an invalid device grid, max_seq, or seconds")
+            }
+            self = .loaded(LoadInfo(
+                family: try fields.decode(String.self, forKey: .family),
+                maxSeq: maxSeq, seconds: seconds, device: device
+            ))
+        case .token:
+            self = .token(id: try fields.decode(String.self, forKey: .id), try fields.decode(UInt32.self, forKey: .token))
+        case .done:
+            self = .done(id: try fields.decode(String.self, forKey: .id), try DoneInfo(from: decoder))
+        case .error:
+            self = .error(id: try fields.decodeIfPresent(String.self, forKey: .id), .worker(
+                kind: try fields.decode(String.self, forKey: .kind),
+                message: try fields.decode(String.self, forKey: .msg)
+            ))
+        case .encoded:
+            self = .encoded(try fields.decode([UInt32].self, forKey: .ids))
+        case .rendered:
+            self = .rendered(try fields.decode(String.self, forKey: .text))
+        case .unloaded:
+            self = .unloaded
+        }
     }
 }

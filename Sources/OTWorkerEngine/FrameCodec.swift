@@ -85,13 +85,18 @@ struct FrameDecoder {
                         throw FrameError.invalidJSON("reply is not UTF-8")
                     }
                     do {
-                        let reply = try jsonDecoder.decode(WorkerReply.self, from: data)
-                        if reply.type == .hello, try !jsonDecoder.decode(HelloDeviceKey.self, from: data).present {
-                            throw FrameError.invalidJSON("hello has no device field")
+                        frames.append(.reply(try jsonDecoder.decode(WorkerReply.self, from: data)))
+                    } catch let error as DecodingError {
+                        switch error {
+                        case .keyNotFound(let key, _):
+                            throw FrameError.invalidJSON("missing field '\(key.stringValue)'")
+                        case .valueNotFound(_, let context), .typeMismatch(_, let context), .dataCorrupted(let context):
+                            let path = context.codingPath.map(\.stringValue).joined(separator: ".")
+                            let detail = path.isEmpty ? context.debugDescription : "\(path): \(context.debugDescription)"
+                            throw FrameError.invalidJSON(detail)
+                        @unknown default:
+                            throw FrameError.invalidJSON(String(describing: error))
                         }
-                        frames.append(.reply(reply))
-                    } catch {
-                        throw FrameError.invalidJSON(String(describing: error))
                     }
                 }
                 payload.removeAll(keepingCapacity: true)
@@ -106,16 +111,6 @@ struct FrameDecoder {
 
     func finish() throws {
         guard headerBytes == 0, length == nil else { throw FrameError.truncated }
-    }
-}
-
-private struct HelloDeviceKey: Decodable {
-    let present: Bool
-
-    private enum CodingKeys: String, CodingKey { case device }
-
-    init(from decoder: any Decoder) throws {
-        present = try decoder.container(keyedBy: CodingKeys.self).contains(.device)
     }
 }
 

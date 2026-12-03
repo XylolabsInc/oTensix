@@ -1,4 +1,6 @@
 public protocol Engine: Sendable {
+    /// Canceling a load can leave cleanup in progress. Later engine calls wait
+    /// for the engine to reach a consistent state before using it again.
     func load(_ model: ModelRef, _ options: LoadOptions) async throws -> LoadInfo
     /// Canceling or terminating the consumer stops the generation. Later `load`,
     /// `unload`, and `generate` calls wait for it to stop; if that fails, they

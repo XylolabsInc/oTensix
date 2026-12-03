@@ -42,15 +42,9 @@ struct Run: AsyncParsableCommand {
         let store = ModelStore()
         let model: StoredModel
         do {
-            model = try await store.show(name).model
-        } catch {
-            // The store does not expose a typed not-installed error or a separate lookup.
-            let message = error.localizedDescription
-            if (message.hasPrefix("Model '") && message.hasSuffix("' is not installed."))
-                || message.hasPrefix("Unknown model alias '") {
-                throw RunError("pull it first: otensix pull \(name)")
-            }
-            throw error
+            model = try await store.model(name)
+        } catch ModelLookupError.notFound {
+            throw RunError("pull it first: otensix pull \(name)")
         }
 
         let interactive = prompt == nil && isatty(STDIN_FILENO) == 1
@@ -61,30 +55,21 @@ struct Run: AsyncParsableCommand {
             throw RunError("could not set TENSIX_KERNELS")
         }
         let useKernels = kernels != nil || !(ProcessInfo.processInfo.environment["TENSIX_KERNELS"] ?? "").isEmpty
-        let python = ProcessInfo.processInfo.environment["OTENSIX_PYTHON"]
-        let launcher = try WorkerPython(python: python ?? "python3")
-        defer { launcher.remove() }
-        guard setenv("OTENSIX_PYTHON", launcher.path, 1) == 0 else {
-            throw RunError("could not configure the worker launcher")
-        }
-        let engine = OTWorkerEngine(logger: log.logger)
-        let restored = python.map { setenv("OTENSIX_PYTHON", $0, 1) } ?? unsetenv("OTENSIX_PYTHON")
-        guard restored == 0 else { throw RunError("could not restore OTENSIX_PYTHON") }
-        let interrupts = RunInterrupts(engine: engine, launcher: launcher)
+        let engine = OTWorkerEngine(logger: log.logger, isolateProcessGroup: true)
+        let interrupts = RunInterrupts(engine: engine)
         do {
             writeError("loading \(model.name)...\n")
             let loaded = try await engine.load(
                 ModelRef(exportDir: model.directory.path, name: model.name),
                 LoadOptions(maxSeq: maxSeq, trace: trace, traceMB: traceMB, deviceID: deviceID, kernels: useKernels)
             )
-            launcher.remove()
             writeError("loaded \(model.name) in \(formatSeconds(loaded.seconds)) s\n")
             if let input {
-                let result = try await answer(input, messages: [], tokenizer: tokenizer, engine: engine, interrupts: interrupts)
+                let result = try await answer(input, messages: [], tokenizer: tokenizer, interrupts: interrupts)
                 await engine.shutdown()
                 if result.interrupted { throw ExitCode(130) }
             } else {
-                try await chat(tokenizer: tokenizer, engine: engine, interrupts: interrupts)
+                try await chat(tokenizer: tokenizer, interrupts: interrupts)
                 await engine.shutdown()
             }
         } catch {
@@ -96,7 +81,7 @@ struct Run: AsyncParsableCommand {
         }
     }
 
-    private func chat(tokenizer: OTPrompt, engine: OTWorkerEngine, interrupts: RunInterrupts) async throws {
+    private func chat(tokenizer: OTPrompt, interrupts: RunInterrupts) async throws {
         var messages: [[String: any Sendable]] = []
         while true {
             writeOutput("> ")
@@ -104,7 +89,7 @@ struct Run: AsyncParsableCommand {
             if line.trimmingCharacters(in: .whitespacesAndNewlines) == "/bye" { break }
             if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
             messages.append(["role": "user", "content": line])
-            let result = try await answer(line, messages: messages, tokenizer: tokenizer, engine: engine, interrupts: interrupts)
+            let result = try await answer(line, messages: messages, tokenizer: tokenizer, interrupts: interrupts)
             if result.interrupted && result.text.isEmpty {
                 messages.removeLast()
             } else {
@@ -115,7 +100,7 @@ struct Run: AsyncParsableCommand {
 
     private func answer(
         _ input: String, messages: [[String: any Sendable]], tokenizer: OTPrompt,
-        engine: OTWorkerEngine, interrupts: RunInterrupts
+        interrupts: RunInterrupts
     ) async throws -> (text: String, interrupted: Bool) {
         let chatMessages: [[String: any Sendable]] = messages.isEmpty ? [["role": "user", "content": input]] : messages
         let rendered = raw
@@ -126,9 +111,9 @@ struct Run: AsyncParsableCommand {
         var output = RunOutput(tokenizer: tokenizer, chat: chat, showThinking: think, rendered: rendered)
         var newIDs: [UInt32] = []
         var done: DoneInfo?
-        interrupts.begin()
+        let stream = interrupts.begin(promptIDs, GenerateParams(maxNew: maxNew, stopIDs: tokenizer.stopIDs.sorted()))
         do {
-            for try await event in engine.generate(promptIDs, GenerateParams(maxNew: maxNew, stopIDs: tokenizer.stopIDs.sorted())) {
+            for try await event in stream {
                 switch event {
                 case .token(let id):
                     newIDs.append(id)

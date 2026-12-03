@@ -1,46 +1,101 @@
 import Subprocess
 
-struct WorkerProcess {
-    static func run(
+struct WorkerProcess: Sendable {
+    enum Event: Sendable {
+        case frame(IncomingFrame)
+        case stderr(String)
+        case pipeClosed(String?)
+        case protocolError(WorkerEngineError)
+        case exited(Result<String, any Error>)
+    }
+
+    private(set) var input: AsyncStream<[UInt8]>.Continuation?
+    let task: Task<Void, Never>
+    private let kill: AsyncStream<Void>.Continuation
+
+    init(python: String, isolateProcessGroup: Bool, event: @escaping @Sendable (Event) async -> Void) {
+        let (input, inputContinuation) = AsyncStream<[UInt8]>.makeStream()
+        let (kill, killContinuation) = AsyncStream<Void>.makeStream()
+        self.input = inputContinuation
+        self.kill = killContinuation
+        task = Task.detached {
+            await Self.run(
+                python: python, isolateProcessGroup: isolateProcessGroup, input: input,
+                kill: kill, killContinuation: killContinuation, event: event
+            )
+        }
+    }
+
+    mutating func closeInput() {
+        input?.finish()
+        input = nil
+    }
+
+    func terminate(immediately: Bool) {
+        if immediately, case .enqueued = kill.yield(()) {
+            kill.finish()
+        } else {
+            task.cancel()
+        }
+    }
+
+    // The process may outlive the engine after deinit closes its input.
+    func reapAfterEOF(within timeout: Duration) {
+        let task = self.task
+        let watchdog = Task {
+            do { try await Task.sleep(for: timeout) } catch { return }
+            task.cancel()
+        }
+        Task {
+            await task.value
+            watchdog.cancel()
+        }
+    }
+
+    private static func run(
         python: String,
+        isolateProcessGroup: Bool,
         input: AsyncStream<[UInt8]>,
-        inputContinuation: AsyncStream<[UInt8]>.Continuation,
         kill: AsyncStream<Void>,
         killContinuation: AsyncStream<Void>.Continuation,
-        receive: @escaping @Sendable (IncomingFrame) async throws -> Void,
-        stderr: @escaping @Sendable (String) async -> Void,
-        issue: @escaping @Sendable (String) async -> Void,
-        exited: @escaping @Sendable (Result<String, any Error>) async -> Void
+        event: @escaping @Sendable (Event) async -> Void
     ) async {
+        defer { killContinuation.finish() }
         let executable: Executable = python.contains("/") ? .path(.init(python)) : .name(python)
+        var options = PlatformOptions()
+        if isolateProcessGroup { options.processGroupID = 0 }
+        options.teardownSequence = [.gracefulShutDown(allowedDurationToNextStep: .seconds(5))]
         do {
             let result = try await Subprocess.run(
                 executable,
                 arguments: ["-m", "tensix_runner.serve_worker"],
                 environment: .inherit,
+                platformOptions: options,
                 input: .inputWriter,
                 output: .sequence,
                 error: .sequence
             ) { execution in
                 await withTaskGroup(of: Void.self) { group in
                     group.addTask {
+                        defer { killContinuation.finish() }
                         var decoder = FrameDecoder()
                         do {
                             for try await buffer in execution.standardOutput {
                                 try buffer.withUnsafeBytes { try decoder.append($0) }
                                 for frame in decoder.frames {
-                                    try await receive(frame)
+                                    await event(.frame(frame))
                                 }
                                 decoder.clearFrames()
                             }
                             try decoder.finish()
+                            await event(.pipeClosed(nil))
+                        } catch let error as WorkerEngineError {
+                            await event(.protocolError(error))
+                        } catch let error as FrameError {
+                            await event(.protocolError(.protocolViolation(error.description)))
                         } catch {
-                            await issue(String(describing: error))
+                            await event(.pipeClosed(Task.isCancelled ? nil : "failed to read worker stdout: \(error)"))
                         }
-                        // A worker without stdout cannot finish the protocol.
-                        try? execution.send(signal: .kill)
-                        inputContinuation.finish()
-                        killContinuation.finish()
                     }
                     group.addTask {
                         var lines = StderrLines()
@@ -48,25 +103,25 @@ struct WorkerProcess {
                             for try await buffer in execution.standardError {
                                 buffer.withUnsafeBytes { lines.append($0) }
                                 for line in lines.completed {
-                                    await stderr(line)
+                                    await event(.stderr(line))
                                 }
                                 lines.clearCompleted()
                             }
                         } catch {
                             // Process exit can cancel a pending pipe read.
                         }
-                        if let last = lines.finish() { await stderr(last) }
+                        if let last = lines.finish() { await event(.stderr(last)) }
                     }
                     group.addTask {
                         do {
                             for await frame in input {
+                                try Task.checkCancellation()
                                 _ = try await execution.standardInputWriter.write(frame)
                             }
-                            try await execution.standardInputWriter.finish()
                         } catch {
-                            await issue("failed to write to worker: \(error)")
-                            try? execution.send(signal: .kill)
+                            if !Task.isCancelled { await event(.pipeClosed("failed to write to worker: \(error)")) }
                         }
+                        try? await execution.standardInputWriter.finish()
                     }
                     group.addTask {
                         for await _ in kill {
@@ -77,11 +132,9 @@ struct WorkerProcess {
                     await group.waitForAll()
                 }
             }
-            await exited(.success(String(describing: result.terminationStatus)))
+            await event(.exited(.success(String(describing: result.terminationStatus))))
         } catch {
-            inputContinuation.finish()
-            killContinuation.finish()
-            await exited(.failure(error))
+            await event(.exited(.failure(error)))
         }
     }
 }

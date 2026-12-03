@@ -2,6 +2,7 @@
 // Copyright 2026 Xylolabs
 import Dispatch
 import Foundation
+import OTEngine
 import OTWorkerEngine
 #if canImport(Glibc)
 import Glibc
@@ -11,17 +12,14 @@ import Darwin
 
 final class RunInterrupts: @unchecked Sendable {
     private let engine: OTWorkerEngine
-    private let launcher: WorkerPython
     private let source: DispatchSourceSignal
     private let lock = NSLock()
-    private var generation: UInt64 = 0
     private var active = false
     private var interrupted = false
     private var cancellation: Task<Void, Never>?
 
-    init(engine: OTWorkerEngine, launcher: WorkerPython) {
+    init(engine: OTWorkerEngine) {
         self.engine = engine
-        self.launcher = launcher
         signal(SIGINT, SIG_IGN)
         source = DispatchSource.makeSignalSource(signal: SIGINT, queue: DispatchQueue(label: "otensix.sigint"))
         source.setEventHandler { [weak self] in self?.receive() }
@@ -30,11 +28,12 @@ final class RunInterrupts: @unchecked Sendable {
 
     deinit { source.cancel() }
 
-    func begin() {
+    func begin(_ ids: [UInt32], _ params: GenerateParams) -> AsyncThrowingStream<TokenEvent, any Error> {
         lock.withLock {
-            generation &+= 1
+            let stream = engine.generate(ids, params)
             active = true
             interrupted = false
+            return stream
         }
     }
 
@@ -45,7 +44,6 @@ final class RunInterrupts: @unchecked Sendable {
             cancellation = nil
             return (interrupted, pending)
         }
-        pending?.cancel()
         await pending?.value
         return wasInterrupted
     }
@@ -55,24 +53,10 @@ final class RunInterrupts: @unchecked Sendable {
             guard active else { return false }
             if !interrupted {
                 interrupted = true
-                let number = generation
-                cancellation = Task {
-                    // A signal can arrive before the engine has registered the new generation.
-                    while shouldCancel(number) {
-                        await engine.cancel()
-                        try? await Task.sleep(for: .milliseconds(50))
-                    }
-                }
+                cancellation = Task { [engine] in await engine.cancel() }
             }
             return true
         }
-        guard wasActive else {
-            launcher.remove()
-            _exit(130)
-        }
-    }
-
-    private func shouldCancel(_ number: UInt64) -> Bool {
-        lock.withLock { active && interrupted && generation == number }
+        if !wasActive { _exit(130) }
     }
 }

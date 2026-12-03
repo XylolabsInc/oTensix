@@ -1,1 +1,107 @@
-// OTEngine: a placeholder until its code lands; docs/design.md §3 lists what it holds.
+public protocol Engine: Sendable {
+    func load(_ model: ModelRef, _ options: LoadOptions) async throws -> LoadInfo
+    /// Cancelling or terminating the consumer cancels an active generation.
+    func generate(_ ids: [UInt32], _ params: GenerateParams) -> AsyncThrowingStream<TokenEvent, Error>
+    func unload() async throws
+}
+
+public struct ModelRef: Sendable, Equatable {
+    public let exportDir: String
+    public let name: String
+
+    public init(exportDir: String, name: String) {
+        self.exportDir = exportDir
+        self.name = name
+    }
+}
+
+public struct LoadOptions: Sendable, Equatable {
+    public let maxSeq: Int
+    public let trace: Bool
+    public let traceMB: Int
+    public let deviceID: Int
+    public let kernels: Bool
+
+    public init(maxSeq: Int, trace: Bool = false, traceMB: Int = 0, deviceID: Int = 0, kernels: Bool = false) {
+        self.maxSeq = maxSeq
+        self.trace = trace
+        self.traceMB = traceMB
+        self.deviceID = deviceID
+        self.kernels = kernels
+    }
+}
+
+public struct GenerateParams: Sendable, Equatable {
+    public let maxNew: Int
+    public let stopIDs: [UInt32]
+
+    public init(maxNew: Int, stopIDs: [UInt32] = []) {
+        self.maxNew = maxNew
+        self.stopIDs = stopIDs
+    }
+}
+
+public enum TokenEvent: Sendable, Equatable {
+    case token(UInt32)
+    case done(DoneInfo)
+}
+
+public struct DoneInfo: Sendable, Equatable, Codable {
+    public enum Reason: String, Sendable, Codable {
+        case stop, length, cancel
+    }
+
+    public let reason: Reason
+    public let nPrompt: Int
+    public let nNew: Int
+    public let prefillS: Double
+    public let decodeS: Double
+    public let cpuS: Double
+
+    public init(reason: Reason, nPrompt: Int, nNew: Int, prefillS: Double, decodeS: Double, cpuS: Double) {
+        self.reason = reason
+        self.nPrompt = nPrompt
+        self.nNew = nNew
+        self.prefillS = prefillS
+        self.decodeS = decodeS
+        self.cpuS = cpuS
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case reason, nPrompt = "n_prompt", nNew = "n_new", prefillS = "prefill_s", decodeS = "decode_s", cpuS = "cpu_s"
+    }
+}
+
+public struct DeviceInfo: Sendable, Equatable, Codable {
+    public let arch: String
+    public let grid: [Int]
+    public let dramBanks: Int
+    public let l1Bytes: Int
+    public let simulator: Bool
+
+    public init(arch: String, grid: [Int], dramBanks: Int, l1Bytes: Int, simulator: Bool) {
+        self.arch = arch
+        self.grid = grid
+        self.dramBanks = dramBanks
+        self.l1Bytes = l1Bytes
+        self.simulator = simulator
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case arch, grid, dramBanks = "dram_banks", l1Bytes = "l1_bytes", simulator
+    }
+}
+
+public struct LoadInfo: Sendable, Equatable {
+    public let family: String
+    public let maxSeq: Int
+    public let seconds: Double
+    public let device: DeviceInfo
+
+    public init(family: String, maxSeq: Int, seconds: Double, device: DeviceInfo) {
+        self.family = family
+        self.maxSeq = maxSeq
+        self.seconds = seconds
+        self.device = device
+    }
+}

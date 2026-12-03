@@ -66,7 +66,7 @@ struct Run: AsyncParsableCommand {
                 ModelRef(exportDir: model.directory.path, name: model.name),
                 LoadOptions(maxSeq: maxSeq, trace: trace, traceMB: traceMB, deviceID: deviceID, kernels: useKernels)
             )
-            if interrupts.isTerminating { throw ExitCode(130) }
+            if interrupts.isTerminating { await interrupts.park() }
             writeError("loaded \(model.name) in \(formatSeconds(loaded.seconds)) s\n")
             if let input {
                 let result = try await answer(input, messages: [], tokenizer: tokenizer, interrupts: interrupts)
@@ -76,10 +76,10 @@ struct Run: AsyncParsableCommand {
                 try await chat(tokenizer: tokenizer, interrupts: interrupts)
                 await engine.shutdown()
             }
-            if interrupts.isTerminating { throw ExitCode(130) }
+            if interrupts.isTerminating { await interrupts.park() }
         } catch {
             await engine.shutdown()
-            if interrupts.isTerminating { throw ExitCode(130) }
+            if interrupts.isTerminating { await interrupts.park() }
             if error is ExitCode { throw error }
             writeError(oneLine(error) + "\n")
             log.printTail()
@@ -127,7 +127,7 @@ struct Run: AsyncParsableCommand {
         var newIDs: [UInt32] = []
         var done: DoneInfo?
         guard let stream = interrupts.begin(promptIDs, GenerateParams(maxNew: maxNew, stopIDs: tokenizer.stopIDs.sorted())) else {
-            throw ExitCode(130)
+            await interrupts.park()
         }
         do {
             for try await event in stream {

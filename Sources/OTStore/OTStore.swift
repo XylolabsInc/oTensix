@@ -37,20 +37,10 @@ public struct ModelStore: Sendable {
             let requested = try resolve(name, variant: variant)
             var knownBlobs: [String: String] = [:]
             var referenced: Set<String> = []
-            var unreadable = false
-            let entries = try manifestEntries { url, error in
-                unreadable = true
-                storeWarning("Skipping unreadable manifest \(url.path): \(error.localizedDescription)")
-            }
-            for (name, url) in entries {
-                do {
-                    for file in try readManifest(name, at: url).manifest.files {
-                        knownBlobs[file.gitOID] = file.sha256
-                        referenced.insert(file.sha256)
-                    }
-                } catch {
-                    unreadable = true
-                    storeWarning("Skipping unreadable manifest \(url.path): \(error.localizedDescription)")
+            let unreadable = try visitManifests { manifest in
+                for file in manifest.files {
+                    knownBlobs[file.gitOID] = file.sha256
+                    referenced.insert(file.sha256)
                 }
             }
             if !unreadable { collectGarbageWarning(referenced: referenced) }
@@ -116,16 +106,15 @@ public struct ModelStore: Sendable {
     public func remove(_ name: String) async throws -> String {
         try await withStoreLock(in: blobs.partial, exclusive: true) {
             try recoverInstalls(in: home)
-            let removed = try installedName(for: name)
+            let removed = try installedName(for: name, onInvalid: { _, _ in })
             var referenced: Set<String> = []
-            for (name, url) in try manifestEntries() where name != removed {
-                let manifest = try readManifest(name, at: url).manifest
+            let unreadable = try visitManifests(excluding: removed) { manifest in
                 referenced.formUnion(manifest.files.map(\.sha256))
             }
             try replaceModelDirectory(modelURL(removed), with: nil) {
                 try FileManager.default.removeItem(at: manifestURL(removed))
             }
-            collectGarbageWarning(referenced: referenced)
+            if !unreadable { collectGarbageWarning(referenced: referenced) }
             return removed.canonical
         }
     }
@@ -158,7 +147,9 @@ public struct ModelStore: Sendable {
         throw ModelLookupError.notFound("Unknown model alias '\(name)'. Use hf.co/<org>/<repo>:<variant>.")
     }
 
-    private func installedName(for name: String) throws -> ModelName {
+    private func installedName(
+        for name: String, onInvalid: ((URL, any Error) -> Void)? = nil
+    ) throws -> ModelName {
         let requested = try resolve(name)
         let variant = normalizedVariant(requested.variant)
         if let variant, !isPathComponent(variant) {
@@ -169,7 +160,7 @@ public struct ModelStore: Sendable {
             return normalized
         }
         if variant == nil {
-            let candidates = try manifestEntries(in: normalized.repo).map { $0.0 }
+            let candidates = try manifestEntries(in: normalized.repo, onInvalid: onInvalid).map { $0.0 }
             if candidates.count == 1 {
                 return candidates[0]
             }
@@ -196,8 +187,9 @@ public struct ModelStore: Sendable {
                     }
                     entries.append((name, url))
                 } catch {
-                    guard let onInvalid else { throw error }
-                    onInvalid(url, error)
+                    let reason = StoreError("Invalid manifest name \(url.path): \(error.localizedDescription)")
+                    guard let onInvalid else { throw reason }
+                    onInvalid(url, reason)
                 }
             }
             return entries
@@ -211,6 +203,25 @@ public struct ModelStore: Sendable {
             }
         }
         return entries
+    }
+
+    private func visitManifests(
+        excluding excluded: ModelName? = nil, _ visit: (Manifest) -> Void
+    ) throws -> Bool {
+        var unreadable = false
+        func warn(_ error: any Error) {
+            unreadable = true
+            storeWarning("Garbage collection skipped: \(error.localizedDescription)")
+        }
+        let entries = try manifestEntries { _, error in warn(error) }
+        for (name, url) in entries where name != excluded {
+            do {
+                visit(try readManifest(name, at: url).manifest)
+            } catch {
+                warn(error)
+            }
+        }
+        return unreadable
     }
 
     private func modelURL(_ name: ModelName) -> URL {

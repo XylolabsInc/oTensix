@@ -71,15 +71,18 @@ struct PromptTemplate: Sendable {
         guard detectReasoning else { return ChatPrompt(text: text, startsInReasoning: false) }
 
         context["add_generation_prompt"] = .boolean(false)
-        let history = try template.render(context)
+        guard let history = try? template.render(context) else {
+            return ChatPrompt(text: text, startsInReasoning: false)
+        }
         return ChatPrompt(text: text, startsInReasoning: Self.opensReasoning(in: text, after: history))
     }
 
     private static func opensReasoning(in text: String, after history: String) -> Bool {
-        // A template that rewrites history has no reliable generation suffix.
-        guard text.utf8.starts(with: history.utf8) else { return false }
-        let suffix = String(decoding: text.utf8.dropFirst(history.utf8.count), as: UTF8.self)
-        guard let open = suffix.range(of: "<think>", options: [.backwards, .literal]) else { return false }
-        return suffix.range(of: "</think>", options: .literal, range: open.upperBound..<suffix.endIndex) == nil
+        let commonLength = zip(text.utf8, history.utf8).prefix { $0.0 == $0.1 }.count
+        guard let open = text.range(of: "<think>", options: [.backwards, .literal]),
+              text.utf8.distance(from: text.utf8.startIndex, to: open.upperBound) > commonLength else {
+            return false
+        }
+        return text.range(of: "</think>", options: .literal, range: open.upperBound..<text.endIndex) == nil
     }
 }

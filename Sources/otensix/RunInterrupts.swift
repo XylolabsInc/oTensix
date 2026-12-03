@@ -4,6 +4,7 @@ import Dispatch
 import Foundation
 import OTEngine
 import OTWorkerEngine
+import Synchronization
 #if canImport(Glibc)
 import Glibc
 #else
@@ -14,9 +15,9 @@ final class RunInterrupts: @unchecked Sendable {
     private let engine: OTWorkerEngine
     private let source: DispatchSourceSignal
     private let lock = NSLock()
+    private let exiting = Atomic<Bool>(false)
     private var active = false
     private var interrupted = false
-    private var terminating = false
     private var cancellation: Task<Void, Never>?
 
     init(engine: OTWorkerEngine) {
@@ -29,11 +30,15 @@ final class RunInterrupts: @unchecked Sendable {
 
     deinit { source.cancel() }
 
-    var isTerminating: Bool { lock.withLock { terminating } }
+    var isTerminating: Bool { exiting.load(ordering: .relaxed) }
+
+    func park() async -> Never {
+        await withUnsafeContinuation { (_: UnsafeContinuation<Never, Never>) in }
+    }
 
     func begin(_ ids: [UInt32], _ params: GenerateParams) -> AsyncThrowingStream<TokenEvent, any Error>? {
         lock.withLock {
-            guard !terminating else { return nil }
+            guard !isTerminating else { return nil }
             let stream = engine.generate(ids, params)
             active = true
             interrupted = false
@@ -61,9 +66,7 @@ final class RunInterrupts: @unchecked Sendable {
                 }
                 return false
             }
-            guard !terminating else { return false }
-            terminating = true
-            return true
+            return !exiting.exchange(true, ordering: .relaxed)
         }
         if shouldTerminate {
             Task { [engine] in

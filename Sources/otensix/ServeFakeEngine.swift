@@ -2,42 +2,64 @@
 import Foundation
 import OTEngine
 import OTPrompt
+import Synchronization
 
 actor ServeFakeEngine: Engine {
+    private enum GenerationError: Error, CustomStringConvertible {
+        case alreadyGenerating
+
+        var description: String { "the fake engine is already generating" }
+    }
+
+    private let generation = Mutex<(id: UUID, task: Task<Void, Never>)?>(nil)
+    private var loadTask: Task<LoadInfo, any Error>?
     private var plain: [UInt32] = []
     private var thinking: [UInt32] = []
     private var thinkingSuffix: [UInt32] = []
 
     func load(_ model: ModelRef, _ options: LoadOptions) async throws -> LoadInfo {
+        try await waitForWork()
+        let task = Task { try await loadScript(model, options) }
+        loadTask = task
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func loadScript(_ model: ModelRef, _ options: LoadOptions) async throws -> LoadInfo {
+        defer { loadTask = nil }
         let tokenizer = try await OTPrompt(exportDirectory: URL(fileURLWithPath: model.exportDir))
         let script = "Hello across the stop boundary." + String(repeating: " more", count: 256)
-        plain = try tokenizer.encode(script)
-        thinking = try tokenizer.encode("<think>Check the answer.</think>" + script)
+        let plain = try tokenizer.encode(script)
+        let thinking = try tokenizer.encode("<think>Check the answer.</think>" + script)
         let rendered = try tokenizer.chatPrompt([["role": "user", "content": "Hello"]], thinking: true)
-        thinkingSuffix = Array(try tokenizer.encode(rendered).suffix(3))
+        let thinkingSuffix = Array(try tokenizer.encode(rendered).suffix(3))
+        try Task.checkCancellation()
+        self.plain = plain
+        self.thinking = thinking
+        self.thinkingSuffix = thinkingSuffix
         let device = DeviceInfo(arch: "fake", grid: [], dramBanks: 0, l1Bytes: 0, simulator: false)
         return LoadInfo(family: "fake", maxSeq: options.maxSeq, seconds: 0, device: device)
     }
 
     nonisolated func generate(_ ids: [UInt32], _ params: GenerateParams) -> AsyncThrowingStream<TokenEvent, any Error> {
         let (stream, output) = AsyncThrowingStream<TokenEvent, any Error>.makeStream()
-        let task = Task {
-            let script = await scriptedTokens(for: ids)
-            let count = min(script.count, params.maxNew)
-            print("fake start \(Date.now.timeIntervalSince1970) max_new=\(params.maxNew)")
-            do {
-                for token in script.prefix(count) {
-                    try await Task.sleep(for: .milliseconds(35))
-                    output.yield(.token(token))
-                }
-                output.yield(.done(.init(reason: .length, nPrompt: ids.count, nNew: count,
-                                         prefillS: 0.01, decodeS: Double(count) * 0.035, cpuS: 0)))
-                print("fake finish \(Date.now.timeIntervalSince1970) max_new=\(params.maxNew)")
-                output.finish()
-            } catch {
-                print("fake cancel \(Date.now.timeIntervalSince1970) max_new=\(params.maxNew)")
-                output.finish(throwing: error)
+        let id = UUID()
+        let task = generation.withLock { active -> Task<Void, Never>? in
+            if let active, !active.task.isCancelled { return nil }
+            let previous = active?.task
+            let task = Task {
+                await previous?.value
+                await self.runGeneration(id, ids, params, output)
             }
+            active = (id, task)
+            return task
+        }
+        guard let task else {
+            output.finish(throwing: GenerationError.alreadyGenerating)
+            return stream
         }
         output.onTermination = { @Sendable termination in
             if case .cancelled = termination { task.cancel() }
@@ -45,7 +67,56 @@ actor ServeFakeEngine: Engine {
         return stream
     }
 
-    func unload() async throws {}
+    private func runGeneration(
+        _ id: UUID, _ ids: [UInt32], _ params: GenerateParams,
+        _ output: AsyncThrowingStream<TokenEvent, any Error>.Continuation
+    ) async {
+        if let loadTask { _ = await loadTask.result }
+        let script = scriptedTokens(for: ids)
+        let count = min(script.count, params.maxNew)
+        let failure: (any Error)?
+        print("fake start \(Date.now.timeIntervalSince1970) max_new=\(params.maxNew)")
+        do {
+            try Task.checkCancellation()
+            for token in script.prefix(count) {
+                try await Task.sleep(for: .milliseconds(35))
+                output.yield(.token(token))
+            }
+            print("fake finish \(Date.now.timeIntervalSince1970) max_new=\(params.maxNew)")
+            failure = nil
+        } catch {
+            print("fake cancel \(Date.now.timeIntervalSince1970) max_new=\(params.maxNew)")
+            failure = error
+        }
+        generation.withLock { active in
+            if active?.id == id { active = nil }
+        }
+        if failure == nil {
+            output.yield(.done(.init(reason: .length, nPrompt: ids.count, nNew: count,
+                                     prefillS: 0.01, decodeS: Double(count) * 0.035, cpuS: 0)))
+        }
+        output.finish(throwing: failure)
+    }
+
+    func unload() async throws {
+        try await waitForWork()
+        plain.removeAll()
+        thinking.removeAll()
+        thinkingSuffix.removeAll()
+    }
+
+    private func waitForWork() async throws {
+        while true {
+            try Task.checkCancellation()
+            if let loadTask {
+                _ = await loadTask.result
+            } else if let active = generation.withLock({ $0 }) {
+                await active.task.value
+            } else {
+                return
+            }
+        }
+    }
 
     private func scriptedTokens(for ids: [UInt32]) -> [UInt32] {
         ids.suffix(thinkingSuffix.count).elementsEqual(thinkingSuffix) ? thinking : plain

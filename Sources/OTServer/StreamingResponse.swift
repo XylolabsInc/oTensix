@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Hummingbird
+import Logging
+import Synchronization
 
 enum StreamFormat: Sendable {
     case ndjson, sse
@@ -20,19 +22,44 @@ enum StreamFormat: Sendable {
     }
 }
 
-struct StreamOutput: Sendable {
-    let format: StreamFormat
-    fileprivate let ready: AsyncThrowingStream<Void, any Error>.Continuation
-    fileprivate let bytes: AsyncStream<ByteBuffer>.Continuation
+final class StreamOutput: Sendable {
+    private let format: StreamFormat
+    private let ready: AsyncThrowingStream<Void, any Error>.Continuation
+    private let bytes: AsyncStream<ByteBuffer>.Continuation
+    private let started = Mutex(false)
+
+    fileprivate init(
+        format: StreamFormat, ready: AsyncThrowingStream<Void, any Error>.Continuation,
+        bytes: AsyncStream<ByteBuffer>.Continuation
+    ) {
+        self.format = format
+        self.ready = ready
+        self.bytes = bytes
+    }
 
     func write(_ value: some Encodable) throws {
         try Task.checkCancellation()
         bytes.yield(try format.record(value))
-        ready.finish()
+        let first = started.withLock { started in
+            defer { started = true }
+            return !started
+        }
+        if first { ready.finish() }
     }
 
     func endEvents() {
         bytes.yield(ByteBuffer(string: "data: [DONE]\n\n"))
+    }
+
+    fileprivate func fail(_ error: any Error, logger: Logger) {
+        // Until the first record, send the error through the HTTP middleware.
+        ready.finish(throwing: error)
+        guard !(error is CancellationError), started.withLock({ $0 }) else { return }
+        let body = APIError(error, logger: logger).body(openAI: format == .sse)
+        if let record = try? format.record(body) {
+            bytes.yield(record)
+            if format == .sse { endEvents() }
+        }
     }
 }
 
@@ -49,12 +76,7 @@ func streamingResponse(
             try await context.whileConnected { try await produce(output) }
             ready.finish()
         } catch {
-            // Until the first record, an error can still set the HTTP status.
-            ready.finish(throwing: error)
-            if !(error is CancellationError), let record = try? format.record(APIError(error).body) {
-                bytes.yield(record)
-                if format == .sse { output.endEvents() }
-            }
+            output.fail(error, logger: context.logger)
         }
     }
     bytes.onTermination = { @Sendable termination in

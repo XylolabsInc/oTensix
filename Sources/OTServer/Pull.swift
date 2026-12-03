@@ -30,7 +30,7 @@ private struct PullStatus: Encodable {
 extension Server {
     func pull(_ request: Request, context: ServerContext) async throws -> Response {
         let body = try await decodeJSON(ModelBody.self, from: request)
-        let name = try body.requestedModel
+        let name = try body.requestedModel(allowsStream: true)
         let success = PullStatus(status: "success")
         if body.stream ?? true {
             return try await streamingResponse(.ndjson, context: context) { output in

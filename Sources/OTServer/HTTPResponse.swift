@@ -1,39 +1,78 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 import Hummingbird
+import Logging
 import OTScheduler
 import OTStore
 
 struct APIError: LocalizedError {
-    struct Body: Encodable { let error: String }
+    struct Body: Encodable {
+        let error: APIError
+        let openAI: Bool
+
+        enum CodingKeys: String, CodingKey { case error }
+        enum DetailKeys: String, CodingKey { case message, type, param, code }
+
+        func encode(to encoder: any Encoder) throws {
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            if openAI {
+                var details = fields.nestedContainer(keyedBy: DetailKeys.self, forKey: .error)
+                try details.encode(error.message, forKey: .message)
+                try details.encode(error.status.code >= 500 ? "server_error" : "invalid_request_error", forKey: .type)
+                try details.encode(error.param, forKey: .param)
+                try details.encode(error.code, forKey: .code)
+            } else {
+                try fields.encode(error.message, forKey: .error)
+            }
+        }
+    }
 
     let status: HTTPResponse.Status
     let message: String
+    let param: String?
+    let code: String?
     var errorDescription: String? { message }
-    var body: Body { .init(error: message) }
+    func body(openAI: Bool) -> Body { .init(error: self, openAI: openAI) }
 
-    static func badRequest(_ message: String) -> Self { .init(status: .badRequest, message: message) }
-    static func unsupported(_ field: String) -> Self { .badRequest("Unsupported field '\(field)'.") }
-
-    init(status: HTTPResponse.Status, message: String) {
-        self.status = status
-        self.message = message
+    static func badRequest(_ message: String, param: String? = nil) -> Self {
+        .init(status: .badRequest, message: message, param: param)
     }
 
-    init(_ error: any Error) {
+    static func unsupported(_ field: String) -> Self { .badRequest("Unsupported field '\(field)'.", param: field) }
+
+    init(status: HTTPResponse.Status, message: String, param: String? = nil, code: String? = nil) {
+        self.status = status
+        self.message = message
+        self.param = param
+        self.code = code
+    }
+
+    init(_ error: any Error, logger: Logger) {
+        let mapped = Self(error)
+        if mapped.status.code >= 500 {
+            logger.error("Request failed: \(String(reflecting: error))")
+            self.init(status: mapped.status, message: "Internal server error.", code: "internal_server_error")
+        } else {
+            self = mapped
+        }
+    }
+
+    private init(_ error: any Error) {
         switch error {
         case let error as APIError:
             self = error
         case ModelLookupError.notFound(let message):
-            self.init(status: .notFound, message: message)
+            self.init(status: .notFound, message: message, param: "model", code: "model_not_found")
         case ModelLookupError.invalid(let message):
-            self = .badRequest(message)
-        case SchedulerError.invalidKeepAlive, SchedulerError.invalidNumCtx:
-            self = .badRequest(String(describing: error))
+            self = .badRequest(message, param: "model")
+        case SchedulerError.invalidKeepAlive:
+            self = .badRequest(String(describing: error), param: "keep_alive")
+        case SchedulerError.invalidNumCtx:
+            self = .badRequest(String(describing: error), param: "num_ctx")
         case let error as HTTPError:
             self.init(status: error.status, message: error.body ?? error.status.reasonPhrase)
         default:
-            self.init(status: .internalServerError, message: String(describing: error))
+            self.init(status: .internalServerError, message: "Internal server error.")
         }
     }
 }
@@ -47,8 +86,10 @@ struct JSONErrors: RouterMiddleware {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            let error = APIError(error)
-            return try jsonResponse(error.body, status: error.status)
+            let error = APIError(error, logger: context.logger)
+            let path = request.uri.path
+            let openAI = path == "/v1" || path.hasPrefix("/v1/")
+            return try jsonResponse(error.body(openAI: openAI), status: error.status)
         }
     }
 }
@@ -74,10 +115,10 @@ func decodeJSON<T: Decodable>(_ type: T.Type, from request: Request) async throw
     } catch let error as DecodingError {
         switch error {
         case .keyNotFound(let key, _):
-            throw APIError.badRequest("Missing field '\(key.stringValue)'.")
+            throw APIError.badRequest("Missing field '\(key.stringValue)'.", param: key.stringValue)
         case .typeMismatch(_, let context), .valueNotFound(_, let context), .dataCorrupted(let context):
             if let key = context.codingPath.last {
-                throw APIError.badRequest("Invalid field '\(key.stringValue)'.")
+                throw APIError.badRequest("Invalid field '\(key.stringValue)'.", param: key.stringValue)
             }
             throw APIError.badRequest("Invalid JSON request.")
         @unknown default:

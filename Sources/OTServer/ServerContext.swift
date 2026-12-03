@@ -25,8 +25,9 @@ struct ServerContext: RequestContext {
     }
 }
 
-final class DisconnectHandler: ChannelInboundHandler, RemovableChannelHandler, Sendable {
+final class DisconnectHandler: ChannelDuplexHandler, RemovableChannelHandler, Sendable {
     typealias InboundIn = Never
+    typealias OutboundIn = Never
 
     private struct State {
         var disconnected = false
@@ -47,10 +48,11 @@ final class DisconnectHandler: ChannelInboundHandler, RemovableChannelHandler, S
         context.fireChannelInactive()
     }
 
-    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-        // HTTP/1 allows the read half to close while the response is still pending.
-        if case .inputClosed? = event as? ChannelEvent { disconnect() }
-        context.fireUserInboundEventTriggered(event)
+    func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
+        // NIOAsyncChannel can enqueue writes without a promise. Observe their outcome too.
+        let completion = promise ?? context.eventLoop.makePromise(of: Void.self)
+        completion.futureResult.whenFailure { [self] _ in disconnect() }
+        context.write(data, promise: completion)
     }
 
     private func disconnect() {

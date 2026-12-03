@@ -41,9 +41,11 @@ extension Server {
 
         try Task.checkCancellation()
         let prompt = try await OTPrompt(exportDirectory: model.directory)
-        let (ids, thinkingOpened) = try promptIDs(input, using: prompt)
+        let (ids, renderedPrompt) = try preparePrompt(input, using: prompt)
         guard ids.count <= input.maxSeq else {
-            throw APIError.badRequest("Prompt uses \(ids.count) tokens, exceeding num_ctx (\(input.maxSeq) rounded).")
+            throw APIError.badRequest(
+                "Prompt uses \(ids.count) tokens, exceeding num_ctx (\(input.maxSeq) rounded).", param: "num_ctx"
+            )
         }
         let loadingOnly = !input.route.isOpenAI && !input.hasInput
         let limit = loadingOnly ? 0 : min(input.maxNew, input.maxSeq - ids.count)
@@ -56,9 +58,9 @@ extension Server {
 
         var detokenizer = prompt.makeDetokenizer()
         var stop = StopMatcher(stops: input.stops)
-        var think = ThinkSplitter()
-        if thinkingOpened { _ = think.append("<think>") }
+        var think = ThinkSplitter(renderedPrompt: renderedPrompt)
         var done: DoneInfo?
+        var generatedCount = 0
         func emit(_ delta: GenerationText) throws {
             guard !delta.isEmpty else { return }
             if let onText {
@@ -77,18 +79,26 @@ extension Server {
             }
         }
 
-        for try await event in await scheduler.submit(scheduled) {
-            try Task.checkCancellation()
-            switch event {
-            case .queued(let position): logger.debug("Generation queued at position \(position).")
-            case .loaded(_, let seconds): result.loadDuration = nanoseconds(seconds)
-            case .engine(.token(let id)):
-                if !stop.didStop { try emitText(stop.append(detokenizer.append(id))) }
-            case .engine(.done(let info)): done = info
+        do {
+            generation: for try await event in await scheduler.submit(scheduled) {
+                try Task.checkCancellation()
+                switch event {
+                case .queued(let position): logger.debug("Generation queued at position \(position).")
+                case .loaded(_, let seconds): result.loadDuration = nanoseconds(seconds)
+                case .engine(.token(let id)):
+                    generatedCount += 1
+                    try emitText(stop.append(detokenizer.append(id)))
+                    // Releasing the scheduler stream cancels this request. The engine drains its own reply.
+                    if stop.didStop { break generation }
+                case .engine(.done(let info)): done = info
+                }
             }
+        } catch SchedulerError.insufficientMaxSeq(let requested, let actual) {
+            let size = input.numCtx == requested ? "\(requested)" : "\(input.numCtx) (rounded to \(requested))"
+            throw APIError.badRequest("Requested num_ctx \(size) exceeds model maximum \(actual).", param: "num_ctx")
         }
         try Task.checkCancellation()
-        guard let done else {
+        guard done != nil || stop.didStop else {
             throw APIError(status: .internalServerError, message: "Engine ended generation without a done event.")
         }
         if !stop.didStop { try emitText(stop.append(detokenizer.finish())) }
@@ -98,27 +108,36 @@ extension Server {
             try emit(GenerationText(content: tail.content, thinking: tail.reasoning))
         }
 
-        result.reason = loadingOnly ? "load" : (stop.didStop ? "stop" : done.reason.rawValue)
         result.totalDuration = nanoseconds(start.duration(to: clock.now))
-        result.promptEvalCount = done.nPrompt
-        result.promptEvalDuration = nanoseconds(done.prefillS)
-        result.evalCount = done.nNew
-        result.evalDuration = nanoseconds(done.decodeS)
+        if let done {
+            result.reason = loadingOnly ? "load" : done.reason.rawValue
+            result.promptEvalCount = done.nPrompt
+            result.promptEvalDuration = nanoseconds(done.prefillS)
+            result.evalCount = done.nNew
+            result.evalDuration = nanoseconds(done.decodeS)
+        } else {
+            result.promptEvalCount = ids.count
+        }
+        if stop.didStop {
+            result.reason = "stop"
+            result.evalCount = generatedCount
+        }
         return result
     }
 
-    private func promptIDs(_ input: GenerationInput, using tokenizer: OTPrompt) throws -> ([UInt32], Bool) {
-        if !input.hasInput && !input.route.isOpenAI { return ([], false) }
+    private func preparePrompt(_ input: GenerationInput, using tokenizer: OTPrompt) throws -> ([UInt32], String) {
+        if !input.hasInput && !input.route.isOpenAI { return ([], "") }
         if input.raw {
             let ids = tokenizer.templateBOS + (try tokenizer.encode(input.prompt))
-            guard !ids.isEmpty else { throw APIError.badRequest("Field 'prompt' must produce at least one token.") }
-            return (ids, false)
+            guard !ids.isEmpty else {
+                throw APIError.badRequest("Field 'prompt' must produce at least one token.", param: "prompt")
+            }
+            return (ids, input.prompt)
         }
         var messages = input.messages
         if !input.route.isChat { messages.append(["role": "user", "content": input.prompt]) }
         let rendered = try tokenizer.chatPrompt(messages, thinking: input.think)
-        let thinkingOpened = input.think && rendered.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("<think>")
-        return (try tokenizer.encode(rendered), thinkingOpened)
+        return (try tokenizer.encode(rendered), rendered)
     }
 }
 

@@ -116,12 +116,12 @@ extension Server {
 
     func show(_ request: Request) async throws -> Response {
         let body = try await decodeJSON(ModelBody.self, from: request)
-        return try await jsonResponse(ShowResponse(store.show(body.requestedModel)))
+        return try await jsonResponse(ShowResponse(store.show(body.requestedModel())))
     }
 
     func delete(_ request: Request) async throws -> Response {
         let body = try await decodeJSON(ModelBody.self, from: request)
-        let model = try await store.remove(body.requestedModel)
+        let model = try await store.remove(body.requestedModel())
         try await scheduler.unload(model)
         return Response(status: .ok)
     }

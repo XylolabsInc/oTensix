@@ -29,9 +29,10 @@ struct GenerationInput: Sendable {
     var hasInput: Bool { route.isChat ? !messages.isEmpty : !prompt.isEmpty || !messages.isEmpty }
 
     init(_ body: GenerationBody, route: GenerationRoute, strictSampling: Bool) throws {
+        try body.validate(for: route)
         self.route = route
         guard !body.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw APIError.badRequest("Field 'model' must name a model.")
+            throw APIError.badRequest("Field 'model' must name a model.", param: "model")
         }
         model = body.model
         prompt = body.prompt?.text ?? ""
@@ -43,38 +44,51 @@ struct GenerationInput: Sendable {
         stops = (route.isOpenAI ? body.stop : body.options?.stop)?.values ?? []
         numCtx = body.options?.numCtx ?? 4096
         guard numCtx > 0, numCtx <= Int.max - 31 else {
-            throw APIError.badRequest("Field 'num_ctx' must be a positive context size.")
+            throw APIError.badRequest("Field 'num_ctx' must be a positive context size.", param: "num_ctx")
         }
 
-        let temperature = route.isOpenAI ? body.temperature : body.options?.temperature ?? body.temperature
-        if let temperature, !temperature.isFinite || temperature < 0 {
-            throw APIError.badRequest("Field 'temperature' must be a nonnegative number.")
+        let temperatures = [body.temperature, body.options?.temperature].compactMap { $0 }
+        guard temperatures.allSatisfy({ $0.isFinite && $0 >= 0 }) else {
+            throw APIError.badRequest("Field 'temperature' must be a nonnegative number.", param: "temperature")
         }
-        greedyFallback = (temperature ?? 0) > 0
-        if strictSampling && greedyFallback {
-            throw APIError.badRequest("Field 'temperature' must be 0 with --strict-sampling.")
+        let positiveTemperature = temperatures.contains { $0 > 0 }
+        let control = body.samplingControl ?? body.options?.samplingControl
+        if strictSampling {
+            if let control {
+                throw APIError.badRequest("Field '\(control)' is unsupported with --strict-sampling.", param: control)
+            }
+            if positiveTemperature {
+                throw APIError.badRequest("Field 'temperature' must be 0 with --strict-sampling.", param: "temperature")
+            }
         }
+        greedyFallback = positiveTemperature || control != nil
 
         let limit = route.isOpenAI ? body.maxCompletionTokens ?? body.maxTokens : body.options?.numPredict
         if !route.isOpenAI, limit == -1 || limit == -2 {
             maxNew = Int.max
         } else {
             let field = route.isOpenAI ? "max_tokens" : "num_predict"
-            guard (limit ?? 0) >= 0 else { throw APIError.badRequest("Field '\(field)' must be nonnegative.") }
+            guard (limit ?? 0) >= 0 else {
+                throw APIError.badRequest("Field '\(field)' must be nonnegative.", param: field)
+            }
             maxNew = limit ?? 256
         }
 
         if route.isChat {
             messages = body.messages?.map(\.templateMessage) ?? []
         } else if let system = body.system, !system.isEmpty {
-            guard !raw else { throw APIError.badRequest("Field 'system' cannot be used with 'raw'.") }
+            guard !raw else { throw APIError.badRequest("Field 'system' cannot be used with 'raw'.", param: "system") }
             messages = [["role": "system", "content": system]]
         } else {
             messages = []
         }
         if route.isOpenAI {
-            if route.isChat && messages.isEmpty { throw APIError.badRequest("Field 'messages' must contain a message.") }
-            if !route.isChat && body.prompt == nil { throw APIError.badRequest("Missing field 'prompt'.") }
+            if route.isChat && messages.isEmpty {
+                throw APIError.badRequest("Field 'messages' must contain a message.", param: "messages")
+            }
+            if !route.isChat && body.prompt == nil {
+                throw APIError.badRequest("Missing field 'prompt'.", param: "prompt")
+            }
         }
     }
 }

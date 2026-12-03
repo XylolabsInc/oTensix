@@ -1,1 +1,164 @@
-// OTScheduler: a placeholder until its code lands; docs/design.md §3 lists what it holds.
+import Foundation
+import OTEngine
+
+public struct SchedulerModel: Sendable, Equatable {
+    public let reference: ModelRef
+    public let sizeBytes: UInt64
+
+    public init(_ reference: ModelRef, sizeBytes: UInt64) {
+        self.reference = reference
+        self.sizeBytes = sizeBytes
+    }
+}
+
+public struct SchedulerRequest: Sendable {
+    public let model: SchedulerModel
+    public let ids: [UInt32]
+    public let params: GenerateParams
+    public let numCtx: Int
+    public let trace: Bool
+    public let traceMB: Int
+    public let kernels: Bool
+    public let keepAlive: KeepAlive
+
+    public init(
+        model: SchedulerModel, ids: [UInt32], params: GenerateParams, numCtx: Int,
+        trace: Bool = false, traceMB: Int = 0, kernels: Bool = false,
+        keepAlive: KeepAlive = .seconds(300)
+    ) {
+        self.model = model
+        self.ids = ids
+        self.params = params
+        self.numCtx = numCtx
+        self.trace = trace
+        self.traceMB = traceMB
+        self.kernels = kernels
+        self.keepAlive = keepAlive
+    }
+}
+
+public enum SchedulerEvent: Sendable, Equatable {
+    /// Positions start at one and can change when another queued request is canceled.
+    case queued(position: Int)
+    case loaded(LoadInfo, seconds: Double)
+    case engine(TokenEvent)
+}
+
+public struct ModelSnapshot: Sendable, Equatable {
+    public let model: String
+    public let chip: Int
+    public let maxSeq: Int
+    public let trace: Bool
+    public let sizeBytes: UInt64
+    public let expiresAt: Date?
+}
+
+public enum SchedulerError: Error, Sendable, Equatable, CustomStringConvertible {
+    case noDevices
+    case duplicateDevice(Int)
+    case invalidNumCtx(Int)
+    case invalidKeepAlive(String)
+    case insufficientMaxSeq(requested: Int, actual: Int)
+
+    public var description: String {
+        switch self {
+        case .noDevices: "no devices were supplied"
+        case .duplicateDevice(let chip): "duplicate device id: \(chip)"
+        case .invalidNumCtx(let value): "invalid num_ctx: \(value)"
+        case .invalidKeepAlive(let value): "invalid keep_alive: \(value)"
+        case .insufficientMaxSeq(let requested, let actual):
+            "engine loaded max_seq \(actual), requested at least \(requested)"
+        }
+    }
+}
+
+public actor Scheduler {
+    public typealias EngineFactory = @Sendable (Int, ModelRef) -> any Engine
+
+    private let chips: [Chip]
+    private var routing = false
+    private var routingWaiters: [CheckedContinuation<Void, Never>] = []
+
+    public init(deviceIDs: [Int], engineFactory: @escaping EngineFactory) throws {
+        guard !deviceIDs.isEmpty else { throw SchedulerError.noDevices }
+        var seen = Set<Int>()
+        for id in deviceIDs where !seen.insert(id).inserted {
+            throw SchedulerError.duplicateDevice(id)
+        }
+        self.chips = deviceIDs.map { Chip(id: $0, factory: engineFactory) }
+    }
+
+    public func submit(_ request: SchedulerRequest) async -> AsyncThrowingStream<SchedulerEvent, any Error> {
+        let prepared: PreparedRequest
+        do {
+            prepared = try PreparedRequest(request)
+        } catch {
+            return AsyncThrowingStream { $0.finish(throwing: error) }
+        }
+
+        await acquireRouting()
+        defer { releaseRouting() }
+        if Task.isCancelled {
+            return AsyncThrowingStream { $0.finish(throwing: CancellationError()) }
+        }
+        var states: [Chip.RoutingState] = []
+        for chip in chips { states.append(await chip.routingState()) }
+        if Task.isCancelled {
+            return AsyncThrowingStream { $0.finish(throwing: CancellationError()) }
+        }
+        let indices = states.indices
+        let index = indices.first(where: { states[$0].model == request.model.reference })
+            ?? indices.first(where: { states[$0].idle })
+            ?? indices.min(by: { states[$0].queued < states[$1].queued })!
+        return await chips[index].enqueue(prepared)
+    }
+
+    /// Waits for earlier requests on each chip before unloading the named model.
+    public func unload(_ model: String) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for chip in chips {
+                group.addTask { try await chip.unload(model) }
+            }
+            try await group.waitForAll()
+        }
+    }
+
+    public func ps() async -> [ModelSnapshot] {
+        var result: [ModelSnapshot] = []
+        for chip in chips {
+            if let process = await chip.snapshot() { result.append(process) }
+        }
+        return result
+    }
+
+    private func acquireRouting() async {
+        if !routing {
+            routing = true
+            return
+        }
+        await withCheckedContinuation { routingWaiters.append($0) }
+    }
+
+    private func releaseRouting() {
+        if routingWaiters.isEmpty {
+            routing = false
+        } else {
+            routingWaiters.removeFirst().resume()
+        }
+    }
+}
+
+struct PreparedRequest: Sendable {
+    let request: SchedulerRequest
+    let maxSeq: Int
+    let lifetime: Lifetime
+
+    init(_ request: SchedulerRequest) throws {
+        guard request.numCtx > 0, request.numCtx <= Int.max - 31 else {
+            throw SchedulerError.invalidNumCtx(request.numCtx)
+        }
+        self.request = request
+        self.maxSeq = ((request.numCtx + 31) / 32) * 32
+        self.lifetime = try request.keepAlive.parse()
+    }
+}

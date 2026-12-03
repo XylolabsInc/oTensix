@@ -47,21 +47,11 @@ struct GenerationInput: Sendable {
             throw APIError.badRequest("Field 'num_ctx' must be a positive context size.", param: "num_ctx")
         }
 
-        let temperatures = [body.temperature, body.options?.temperature].compactMap { $0 }
-        guard temperatures.allSatisfy({ $0.isFinite && $0 >= 0 }) else {
-            throw APIError.badRequest("Field 'temperature' must be a nonnegative number.", param: "temperature")
+        let control = body.nonGreedySamplingField ?? body.options?.nonGreedySamplingField
+        if strictSampling, let control {
+            throw APIError.badRequest("Value for '\(control)' is unsupported with --strict-sampling.", param: control)
         }
-        let positiveTemperature = temperatures.contains { $0 > 0 }
-        let control = body.samplingControl ?? body.options?.samplingControl
-        if strictSampling {
-            if let control {
-                throw APIError.badRequest("Field '\(control)' is unsupported with --strict-sampling.", param: control)
-            }
-            if positiveTemperature {
-                throw APIError.badRequest("Field 'temperature' must be 0 with --strict-sampling.", param: "temperature")
-            }
-        }
-        greedyFallback = positiveTemperature || control != nil
+        greedyFallback = control != nil
 
         let limit = route.isOpenAI ? body.maxCompletionTokens ?? body.maxTokens : body.options?.numPredict
         if !route.isOpenAI, limit == -1 || limit == -2 {

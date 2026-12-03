@@ -48,6 +48,12 @@ final class DisconnectHandler: ChannelDuplexHandler, RemovableChannelHandler, Se
         context.fireChannelInactive()
     }
 
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        // Half-closing clients are unsupported. A read EOF cancels the request.
+        if case .inputClosed? = event as? ChannelEvent { disconnect() }
+        context.fireUserInboundEventTriggered(event)
+    }
+
     func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
         // NIOAsyncChannel can enqueue writes without a promise. Observe their outcome too.
         let completion = promise ?? context.eventLoop.makePromise(of: Void.self)

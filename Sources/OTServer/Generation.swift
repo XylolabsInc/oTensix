@@ -60,6 +60,8 @@ extension Server {
         var stop = StopMatcher(stops: input.stops)
         var think = ThinkSplitter(startsInReasoning: startsInReasoning)
         var done: DoneInfo?
+        var firstToken: ContinuousClock.Instant?
+        var stoppedAt: ContinuousClock.Instant?
         var generatedCount = 0
         func emit(_ delta: GenerationText) throws {
             guard !delta.isEmpty else { return }
@@ -78,6 +80,11 @@ extension Server {
                 try emit(GenerationText(content: text))
             }
         }
+        func emitDecoded(_ text: String) throws {
+            let ready = stop.append(text)
+            if stop.didStop { stoppedAt = clock.now }
+            try emitText(ready)
+        }
 
         do {
             generation: for try await event in await scheduler.submit(scheduled) {
@@ -86,8 +93,9 @@ extension Server {
                 case .queued(let position): logger.debug("Generation queued at position \(position).")
                 case .loaded(_, let seconds): result.loadDuration = nanoseconds(seconds)
                 case .engine(.token(let id)):
+                    if firstToken == nil { firstToken = clock.now }
                     generatedCount += 1
-                    try emitText(stop.append(detokenizer.append(id)))
+                    try emitDecoded(detokenizer.append(id))
                     // Releasing the scheduler stream cancels this request. The engine drains its own reply.
                     if stop.didStop { break generation }
                 case .engine(.done(let info)): done = info
@@ -101,7 +109,7 @@ extension Server {
         guard done != nil || stop.didStop else {
             throw APIError(status: .internalServerError, message: "Engine ended generation without a done event.")
         }
-        if !stop.didStop { try emitText(stop.append(detokenizer.finish())) }
+        if !stop.didStop { try emitDecoded(detokenizer.finish()) }
         try emitText(stop.finish())
         if input.think {
             let tail = think.finish()
@@ -109,18 +117,18 @@ extension Server {
         }
 
         result.totalDuration = nanoseconds(start.duration(to: clock.now))
-        if let done {
+        if let stoppedAt, let firstToken {
+            result.reason = "stop"
+            result.promptEvalCount = ids.count
+            result.promptEvalDuration = max(1, nanoseconds(start.duration(to: firstToken)))
+            result.evalCount = generatedCount
+            result.evalDuration = max(1, nanoseconds(firstToken.duration(to: stoppedAt)))
+        } else if let done {
             result.reason = loadingOnly ? "load" : done.reason.rawValue
             result.promptEvalCount = done.nPrompt
             result.promptEvalDuration = nanoseconds(done.prefillS)
             result.evalCount = done.nNew
             result.evalDuration = nanoseconds(done.decodeS)
-        } else {
-            result.promptEvalCount = ids.count
-        }
-        if stop.didStop {
-            result.reason = "stop"
-            result.evalCount = generatedCount
         }
         return result
     }
@@ -132,7 +140,13 @@ extension Server {
             guard !ids.isEmpty else {
                 throw APIError.badRequest("Field 'prompt' must produce at least one token.", param: "prompt")
             }
-            return (ids, false)
+            guard input.think, let open = input.prompt.range(of: "<think>", options: [.backwards, .literal]) else {
+                return (ids, false)
+            }
+            let closed = input.prompt.range(
+                of: "</think>", options: .literal, range: open.upperBound..<input.prompt.endIndex
+            ) != nil
+            return (ids, !closed)
         }
         var messages = input.messages
         if !input.route.isChat { messages.append(["role": "user", "content": input.prompt]) }

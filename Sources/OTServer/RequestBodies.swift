@@ -7,20 +7,18 @@ struct ModelBody: Decodable {
     let model: String?
     let name: String?
     let stream: Bool?
-    private let hasStream: Bool
 
     enum CodingKeys: String, CodingKey { case model, name, stream }
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.requestFields(CodingKeys.self)
-        model = try fields.decodeIfPresent(String.self, forKey: .model)
-        name = try fields.decodeIfPresent(String.self, forKey: .name)
-        stream = try fields.decodeIfPresent(Bool.self, forKey: .stream)
-        hasStream = fields.contains(.stream)
+        model = try fields.decodeRequestValue(String.self, forKey: .model)
+        name = try fields.decodeRequestValue(String.self, forKey: .name)
+        stream = try fields.decodeRequestValue(Bool.self, forKey: .stream)
     }
 
     func requestedModel(allowsStream: Bool = false) throws -> String {
-        if hasStream && !allowsStream { throw APIError.unsupported("stream") }
+        if stream == true && !allowsStream { throw APIError.unsupported("stream") }
         guard let model = model ?? name, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw APIError.badRequest("Field 'model' must name a model.", param: "model")
         }
@@ -38,34 +36,31 @@ struct GenerationBody: Decodable {
     let stream: Bool?
     let keepAlive: KeepAlive?
     let options: Options?
-    let temperature: Double?
     let maxTokens: Int?
     let maxCompletionTokens: Int?
     let stop: Stops?
     let streamOptions: StreamOptions?
-    let samplingControl: String?
+    let nonGreedySamplingField: String?
     private let supplied: Set<CodingKeys>
 
     struct Options: Decodable {
         let numPredict: Int?
         let numCtx: Int?
-        let temperature: Double?
         let stop: Stops?
-        let samplingControl: String?
+        let nonGreedySamplingField: String?
         private let supplied: Set<CodingKeys>
 
         enum CodingKeys: String, CodingKey {
-            case numPredict = "num_predict", numCtx = "num_ctx", temperature, stop
+            case numPredict = "num_predict", numCtx = "num_ctx", stop
         }
 
         init(from decoder: any Decoder) throws {
             let fields = try decoder.requestFields(CodingKeys.self, allowsSampling: true)
-            supplied = Set(fields.allKeys)
-            numPredict = try fields.decodeIfPresent(Int.self, forKey: .numPredict)
-            numCtx = try fields.decodeIfPresent(Int.self, forKey: .numCtx)
-            temperature = try fields.decodeIfPresent(Double.self, forKey: .temperature)
-            stop = try fields.decodeIfPresent(Stops.self, forKey: .stop)
-            samplingControl = try decoder.samplingControl()
+            supplied = try Set(fields.allKeys.filter { try fields.isSupplied($0) })
+            numPredict = try fields.decodeRequestValue(Int.self, forKey: .numPredict)
+            numCtx = try fields.decodeRequestValue(Int.self, forKey: .numCtx)
+            stop = try fields.decodeRequestValue(Stops.self, forKey: .stop)
+            nonGreedySamplingField = try decoder.nonGreedySamplingField()
         }
 
         func validateOpenAI() throws {
@@ -82,39 +77,40 @@ struct GenerationBody: Decodable {
 
         init(from decoder: any Decoder) throws {
             let fields = try decoder.requestFields(CodingKeys.self)
-            includeUsage = try fields.decodeIfPresent(Bool.self, forKey: .includeUsage)
+            includeUsage = try fields.decodeRequestValue(Bool.self, forKey: .includeUsage)
         }
     }
 
     enum CodingKeys: String, CodingKey {
-        case model, prompt, messages, system, raw, think, stream, options, temperature, stop, n
+        case model, prompt, messages, system, raw, think, stream, options, stop, n
         case keepAlive = "keep_alive", maxTokens = "max_tokens", maxCompletionTokens = "max_completion_tokens"
         case streamOptions = "stream_options", responseFormat = "response_format", toolChoice = "tool_choice"
         case tools, images, format, logprobs, topLogprobs = "top_logprobs", logitBias = "logit_bias"
+        case functions, functionCall = "function_call"
     }
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.requestFields(CodingKeys.self, allowsSampling: true)
-        try fields.reject([.tools, .toolChoice, .images, .format, .responseFormat, .logprobs, .topLogprobs, .logitBias])
-        if let n = try fields.decodeIfPresent(Int.self, forKey: .n), n != 1 {
-            throw APIError.badRequest("Field 'n' must be 1.", param: "n")
+        try fields.reject([.tools, .toolChoice, .functions, .functionCall, .images, .format,
+                           .responseFormat, .logprobs, .topLogprobs, .logitBias])
+        if let n = try fields.decodeRequestValue(Int.self, forKey: .n), n > 1 {
+            throw APIError.unsupported("n")
         }
-        supplied = Set(fields.allKeys)
-        model = try fields.decode(String.self, forKey: .model)
-        prompt = try fields.decodeIfPresent(TextPrompt.self, forKey: .prompt)
-        messages = try fields.decodeIfPresent([InputMessage].self, forKey: .messages)
-        system = try fields.decodeIfPresent(String.self, forKey: .system)
-        raw = try fields.decodeIfPresent(Bool.self, forKey: .raw)
-        think = try fields.decodeIfPresent(Bool.self, forKey: .think)
-        stream = try fields.decodeIfPresent(Bool.self, forKey: .stream)
-        keepAlive = try fields.decodeIfPresent(KeepAlive.self, forKey: .keepAlive)
-        options = try fields.decodeIfPresent(Options.self, forKey: .options)
-        temperature = try fields.decodeIfPresent(Double.self, forKey: .temperature)
-        maxTokens = try fields.decodeIfPresent(Int.self, forKey: .maxTokens)
-        maxCompletionTokens = try fields.decodeIfPresent(Int.self, forKey: .maxCompletionTokens)
-        stop = try fields.decodeIfPresent(Stops.self, forKey: .stop)
-        streamOptions = try fields.decodeIfPresent(StreamOptions.self, forKey: .streamOptions)
-        samplingControl = try decoder.samplingControl()
+        supplied = try Set(fields.allKeys.filter { try fields.isSupplied($0) })
+        model = try fields.requireRequestValue(String.self, forKey: .model)
+        prompt = try fields.decodeRequestValue(TextPrompt.self, forKey: .prompt)
+        messages = try fields.decodeRequestValue([InputMessage].self, forKey: .messages)
+        system = try fields.decodeRequestValue(String.self, forKey: .system)
+        raw = try fields.decodeRequestValue(Bool.self, forKey: .raw)
+        think = try fields.decodeRequestValue(Bool.self, forKey: .think)
+        stream = try fields.decodeRequestValue(Bool.self, forKey: .stream)
+        keepAlive = try fields.decodeRequestValue(KeepAlive.self, forKey: .keepAlive)
+        options = try fields.decodeRequestValue(Options.self, forKey: .options)
+        maxTokens = try fields.decodeRequestValue(Int.self, forKey: .maxTokens)
+        maxCompletionTokens = try fields.decodeRequestValue(Int.self, forKey: .maxCompletionTokens)
+        stop = try fields.decodeRequestValue(Stops.self, forKey: .stop)
+        streamOptions = try fields.decodeRequestValue(StreamOptions.self, forKey: .streamOptions)
+        nonGreedySamplingField = try decoder.nonGreedySamplingField()
     }
 
     func validate(for route: GenerationRoute) throws {
@@ -170,7 +166,7 @@ struct InputMessage: Decodable {
     var templateMessage: ChatMessage { ["role": role, "content": content] }
 
     enum CodingKeys: String, CodingKey {
-        case role, content, images, toolCalls = "tool_calls", toolCallID = "tool_call_id"
+        case role, content, images, toolCalls = "tool_calls", toolCallID = "tool_call_id", functionCall = "function_call"
     }
 
     private struct Part: Decodable {
@@ -180,9 +176,9 @@ struct InputMessage: Decodable {
         init(from decoder: any Decoder) throws {
             let fields = try decoder.requestFields(CodingKeys.self)
             try fields.reject([.imageURL])
-            let type = try fields.decode(String.self, forKey: .type)
+            let type = try fields.requireRequestValue(String.self, forKey: .type)
             switch type {
-            case "text": text = try fields.decode(String.self, forKey: .text)
+            case "text": text = try fields.requireRequestValue(String.self, forKey: .text)
             case "image_url", "input_image", "image": throw APIError.unsupported("images (\(type))")
             default: throw APIError.unsupported("content type '\(type)'")
             }
@@ -191,13 +187,13 @@ struct InputMessage: Decodable {
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.requestFields(CodingKeys.self)
-        try fields.reject([.images, .toolCalls, .toolCallID])
-        role = try fields.decode(String.self, forKey: .role)
+        try fields.reject([.images, .toolCalls, .toolCallID, .functionCall])
+        role = try fields.requireRequestValue(String.self, forKey: .role)
         if role == "tool" || role == "function" { throw APIError.unsupported("tools") }
         if let text = try? fields.decode(String.self, forKey: .content) {
             content = text
         } else {
-            content = try fields.decode([Part].self, forKey: .content).map(\.text).joined()
+            content = try fields.requireRequestValue([Part].self, forKey: .content).map(\.text).joined()
         }
     }
 }

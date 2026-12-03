@@ -29,7 +29,7 @@ private struct PullStatus: Encodable {
 
 extension Server {
     func pull(_ request: Request, context: ServerContext) async throws -> Response {
-        let body = try await decodeJSON(ModelBody.self, from: request)
+        let body = try await decodeJSON(ModelBody.self, from: request, logger: context.logger)
         let name = try body.requestedModel(allowsStream: true)
         let success = PullStatus(status: "success")
         if body.stream ?? true {

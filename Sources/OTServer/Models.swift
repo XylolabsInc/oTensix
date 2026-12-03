@@ -115,14 +115,14 @@ extension Server {
         return try jsonResponse(RunningModels(models: running.map { .init($0, digest: digests[$0.model]) }))
     }
 
-    func show(_ request: Request) async throws -> Response {
-        let body = try await decodeJSON(ModelBody.self, from: request)
+    func show(_ request: Request, context: ServerContext) async throws -> Response {
+        let body = try await decodeJSON(ModelBody.self, from: request, logger: context.logger)
         let details = try await store.show(body.requestedModel(), selectTemplate: selectChatTemplate)
         return try jsonResponse(ShowResponse(details))
     }
 
-    func delete(_ request: Request) async throws -> Response {
-        let body = try await decodeJSON(ModelBody.self, from: request)
+    func delete(_ request: Request, context: ServerContext) async throws -> Response {
+        let body = try await decodeJSON(ModelBody.self, from: request, logger: context.logger)
         let model = try await store.remove(body.requestedModel())
         try await scheduler.unload(model)
         return Response(status: .ok)

@@ -25,9 +25,9 @@ public struct Server: Sendable {
         router.get("/api/version") { _, _ in try jsonResponse(["version": "0.1.0"]) }
         router.get("/api/tags") { _, _ in try await tags() }
         router.get("/api/ps") { _, _ in try await processes() }
-        router.post("/api/show") { request, _ in try await show(request) }
+        router.post("/api/show") { request, context in try await show(request, context: context) }
         router.post("/api/pull") { request, context in try await pull(request, context: context) }
-        router.delete("/api/delete") { request, _ in try await delete(request) }
+        router.delete("/api/delete") { request, context in try await delete(request, context: context) }
         router.post("/api/generate") { request, context in try await generation(.generate, request, context) }
         router.post("/api/chat") { request, context in try await generation(.chat, request, context) }
 
@@ -51,7 +51,7 @@ public struct Server: Sendable {
     private func generation(
         _ route: GenerationRoute, _ request: Request, _ context: ServerContext
     ) async throws -> Response {
-        let body = try await decodeJSON(GenerationBody.self, from: request)
+        let body = try await decodeJSON(GenerationBody.self, from: request, logger: context.logger)
         let input = try GenerationInput(
             body, route: route, strictSampling: strictSampling, defaultContextLength: contextLength
         )

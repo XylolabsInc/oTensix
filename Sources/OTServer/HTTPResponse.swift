@@ -108,10 +108,12 @@ func jsonResponse(_ value: some Encodable, status: HTTPResponse.Status = .ok) th
                     body: .init(byteBuffer: ByteBuffer(bytes: bytes)))
 }
 
-func decodeJSON<T: Decodable>(_ type: T.Type, from request: Request) async throws -> T {
+func decodeJSON<T: Decodable>(_ type: T.Type, from request: Request, logger: Logger) async throws -> T {
     let buffer = try await request.body.collect(upTo: 1024 * 1024)
+    let decoder = JSONDecoder()
+    decoder.userInfo[.requestLogger] = logger
     do {
-        return try JSONDecoder().decode(type, from: Data(buffer.readableBytesView))
+        return try decoder.decode(type, from: Data(buffer.readableBytesView))
     } catch let error as DecodingError {
         switch error {
         case .keyNotFound(let key, _):

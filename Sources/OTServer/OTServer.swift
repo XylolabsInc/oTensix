@@ -1,1 +1,54 @@
-// OTServer: a placeholder until its code lands; docs/design.md §3 lists what it holds.
+// SPDX-License-Identifier: Apache-2.0
+import Hummingbird
+import OTScheduler
+import OTStore
+
+public struct Server: Sendable {
+    let store: ModelStore
+    let scheduler: Scheduler
+    let strictSampling: Bool
+
+    public init(store: ModelStore = ModelStore(), scheduler: Scheduler, strictSampling: Bool = false) {
+        self.store = store
+        self.scheduler = scheduler
+        self.strictSampling = strictSampling
+    }
+
+    public func run(on address: ServerAddress) async throws {
+        let router = Router(context: ServerContext.self)
+        router.add(middleware: JSONErrors())
+        router.get("/api/version") { _, _ in try jsonResponse(["version": "0.1.0"]) }
+        router.get("/api/tags") { _, _ in try await tags() }
+        router.get("/api/ps") { _, _ in try await processes() }
+        router.post("/api/show") { request, _ in try await show(request) }
+        router.post("/api/pull") { request, context in try await pull(request, context: context) }
+        router.delete("/api/delete") { request, _ in try await delete(request) }
+        router.post("/api/generate") { request, context in try await generation(.generate, request, context) }
+        router.post("/api/chat") { request, context in try await generation(.chat, request, context) }
+
+        router.get("/v1/models") { _, _ in try await openAIModels() }
+        router.get("/v1/models/**") { request, _ in try await openAIModel(request) }
+        router.post("/v1/completions") { request, context in try await generation(.completions, request, context) }
+        router.post("/v1/chat/completions") { request, context in try await generation(.chatCompletions, request, context) }
+
+        for path in ["/api/embed", "/api/embeddings", "/v1/embeddings"] {
+            router.post(.init(path)) { _, _ -> Response in throw APIError.unsupported("embeddings") }
+        }
+
+        let app = Application(
+            router: router,
+            server: .http1(configuration: .init(additionalChannelHandlers: [DisconnectHandler()])),
+            configuration: .init(address: .hostname(address.host, port: address.port), serverName: "otensix")
+        )
+        try await app.runService()
+    }
+
+    private func generation(
+        _ route: GenerationRoute, _ request: Request, _ context: ServerContext
+    ) async throws -> Response {
+        let body = try await decodeJSON(GenerationBody.self, from: request)
+        let input = try GenerationInput(body, route: route, strictSampling: strictSampling)
+        if route.isOpenAI { return try await openAIGeneration(input, context: context) }
+        return try await ollamaGeneration(input, context: context)
+    }
+}

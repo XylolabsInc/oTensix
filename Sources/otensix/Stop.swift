@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 import ArgumentParser
+import Foundation
 
-struct Stop: ParsableCommand {
+struct Stop: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Stop a running model.")
 
-    @Argument(parsing: .captureForPassthrough, help: .hidden) var arguments: [String] = []
+    @Argument(help: "A running model name or alias.") var name: String
 
-    func run() throws {
-        print("not implemented yet")
-        throw ExitCode.failure
+    func run() async throws {
+        struct Unload: Encodable {
+            let model: String
+            let keepAlive = 0
+            let stream = false
+        }
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        _ = try await requestServer("api/generate", body: encoder.encode(Unload(model: name)))
     }
 }

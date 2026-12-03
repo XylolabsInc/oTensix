@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: Apache-2.0
+import Foundation
+import Logging
+import OTEngine
+import OTPrompt
+import OTScheduler
+import OTStore
+
+struct GenerationText {
+    var content = ""
+    var thinking = ""
+
+    var isEmpty: Bool { content.isEmpty && thinking.isEmpty }
+}
+
+struct GenerationResult {
+    var text = GenerationText()
+    var reason = "length"
+    var totalDuration: Int64 = 0
+    var loadDuration: Int64 = 0
+    var promptEvalCount = 0
+    var promptEvalDuration: Int64 = 0
+    var evalCount = 0
+    var evalDuration: Int64 = 0
+}
+
+extension Server {
+    func generate(
+        _ input: GenerationInput, logger: Logger, onText: ((GenerationText) throws -> Void)? = nil
+    ) async throws -> GenerationResult {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let model = try await store.model(input.model)
+        var result = GenerationResult()
+        if !input.route.isOpenAI && !input.hasInput && input.keepAlive.isImmediate {
+            try await scheduler.unload(model.name)
+            result.reason = "unload"
+            result.totalDuration = nanoseconds(start.duration(to: clock.now))
+            return result
+        }
+
+        try Task.checkCancellation()
+        let prompt = try await OTPrompt(exportDirectory: model.directory)
+        let (ids, thinkingOpened) = try promptIDs(input, using: prompt)
+        guard ids.count <= input.maxSeq else {
+            throw APIError.badRequest("Prompt uses \(ids.count) tokens, exceeding num_ctx (\(input.maxSeq) rounded).")
+        }
+        let loadingOnly = !input.route.isOpenAI && !input.hasInput
+        let limit = loadingOnly ? 0 : min(input.maxNew, input.maxSeq - ids.count)
+        let reference = ModelRef(exportDir: model.directory.path, name: model.name)
+        let scheduled = SchedulerRequest(
+            model: SchedulerModel(reference, sizeBytes: UInt64(model.size)),
+            ids: ids, params: GenerateParams(maxNew: limit, stopIDs: prompt.stopIDs.sorted()),
+            numCtx: input.numCtx, keepAlive: input.keepAlive
+        )
+
+        var detokenizer = prompt.makeDetokenizer()
+        var stop = StopMatcher(stops: input.stops)
+        var think = ThinkSplitter()
+        if thinkingOpened { _ = think.append("<think>") }
+        var done: DoneInfo?
+        func emit(_ delta: GenerationText) throws {
+            guard !delta.isEmpty else { return }
+            if let onText {
+                try onText(delta)
+            } else {
+                result.text.content += delta.content
+                result.text.thinking += delta.thinking
+            }
+        }
+        func emitText(_ text: String) throws {
+            if input.think {
+                let delta = think.append(text)
+                try emit(GenerationText(content: delta.content, thinking: delta.reasoning))
+            } else {
+                try emit(GenerationText(content: text))
+            }
+        }
+
+        for try await event in await scheduler.submit(scheduled) {
+            try Task.checkCancellation()
+            switch event {
+            case .queued(let position): logger.debug("Generation queued at position \(position).")
+            case .loaded(_, let seconds): result.loadDuration = nanoseconds(seconds)
+            case .engine(.token(let id)):
+                if !stop.didStop { try emitText(stop.append(detokenizer.append(id))) }
+            case .engine(.done(let info)): done = info
+            }
+        }
+        try Task.checkCancellation()
+        guard let done else {
+            throw APIError(status: .internalServerError, message: "Engine ended generation without a done event.")
+        }
+        if !stop.didStop { try emitText(stop.append(detokenizer.finish())) }
+        try emitText(stop.finish())
+        if input.think {
+            let tail = think.finish()
+            try emit(GenerationText(content: tail.content, thinking: tail.reasoning))
+        }
+
+        result.reason = loadingOnly ? "load" : (stop.didStop ? "stop" : done.reason.rawValue)
+        result.totalDuration = nanoseconds(start.duration(to: clock.now))
+        result.promptEvalCount = done.nPrompt
+        result.promptEvalDuration = nanoseconds(done.prefillS)
+        result.evalCount = done.nNew
+        result.evalDuration = nanoseconds(done.decodeS)
+        return result
+    }
+
+    private func promptIDs(_ input: GenerationInput, using tokenizer: OTPrompt) throws -> ([UInt32], Bool) {
+        if !input.hasInput && !input.route.isOpenAI { return ([], false) }
+        if input.raw {
+            let ids = tokenizer.templateBOS + (try tokenizer.encode(input.prompt))
+            guard !ids.isEmpty else { throw APIError.badRequest("Field 'prompt' must produce at least one token.") }
+            return (ids, false)
+        }
+        var messages = input.messages
+        if !input.route.isChat { messages.append(["role": "user", "content": input.prompt]) }
+        let rendered = try tokenizer.chatPrompt(messages, thinking: input.think)
+        let thinkingOpened = input.think && rendered.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("<think>")
+        return (try tokenizer.encode(rendered), thinkingOpened)
+    }
+}
+
+private func nanoseconds(_ seconds: Double) -> Int64 {
+    guard seconds.isFinite, seconds > 0 else { return 0 }
+    let value = (seconds * 1e9).rounded()
+    return value < Double(Int64.max) ? Int64(value) : Int64.max
+}
+
+private func nanoseconds(_ duration: Duration) -> Int64 {
+    let parts = duration.components
+    return nanoseconds(Double(parts.seconds) + Double(parts.attoseconds) / 1e18)
+}

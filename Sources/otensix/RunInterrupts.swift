@@ -13,18 +13,24 @@ import Darwin
 
 final class RunInterrupts: @unchecked Sendable {
     private let engine: OTWorkerEngine
+    private let exitAfterGeneration: Bool
     private let source: DispatchSourceSignal
     private let lock = NSLock()
     private let exiting = Atomic<Bool>(false)
     private var active = false
     private var interrupted = false
+    private var stoppingAfterInterrupt = false
     private var cancellation: Task<Void, Never>?
 
-    init(engine: OTWorkerEngine) {
+    init(engine: OTWorkerEngine, exitAfterGeneration: Bool) {
         self.engine = engine
+        self.exitAfterGeneration = exitAfterGeneration
         signal(SIGINT, SIG_IGN)
         source = DispatchSource.makeSignalSource(signal: SIGINT, queue: DispatchQueue(label: "otensix.sigint"))
-        source.setEventHandler { [weak self] in self?.receive() }
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            for _ in 0..<self.source.data { self.receive() }
+        }
         source.resume()
     }
 
@@ -49,6 +55,7 @@ final class RunInterrupts: @unchecked Sendable {
     func end() async -> Bool {
         let (wasInterrupted, pending) = lock.withLock {
             active = false
+            if exitAfterGeneration && interrupted { stoppingAfterInterrupt = true }
             let pending = cancellation
             cancellation = nil
             return (interrupted, pending)
@@ -58,21 +65,30 @@ final class RunInterrupts: @unchecked Sendable {
     }
 
     private func receive() {
-        let shouldTerminate = lock.withLock {
+        enum Action { case none, shutdown, kill }
+        let action: Action = lock.withLock {
+            if isTerminating || stoppingAfterInterrupt { return .kill }
             if active {
-                if !interrupted {
-                    interrupted = true
-                    cancellation = Task { [engine] in await engine.cancel() }
-                }
-                return false
+                if interrupted { return .kill }
+                interrupted = true
+                cancellation = Task { [engine] in await engine.cancel() }
+                return .none
             }
-            return !exiting.exchange(true, ordering: .relaxed)
+            exiting.store(true, ordering: .relaxed)
+            return .shutdown
         }
-        if shouldTerminate {
+        switch action {
+        case .none:
+            break
+        case .shutdown:
             Task { [engine] in
                 await engine.shutdown()
-                exit(130)
+                // Interactive readLine can hold a stdio lock while exit tries to flush it.
+                _exit(130)
             }
+        case .kill:
+            engine.killProcessGroup()
+            _exit(130)
         }
     }
 }

@@ -87,6 +87,14 @@ struct StoreError: LocalizedError {
     var errorDescription: String? { escapeControls(message) }
 }
 
+public struct ManifestError: LocalizedError {
+    private let message: String
+
+    init(_ message: String) { self.message = message }
+
+    public var errorDescription: String? { escapeControls(message) }
+}
+
 public enum ModelLookupError: LocalizedError {
     case invalid(String)
     case notFound(String)

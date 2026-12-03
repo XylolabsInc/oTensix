@@ -69,19 +69,25 @@ private struct ShowResponse: Encodable {
     let modifiedAt: Date
     let details: OllamaModelDetails
     let template: String
+    let chatTemplateStatus: String
+    let chatTemplateError: String?
     let capabilities: [String]
     let modelInfo: [String: String]
     let formats: [String: Int]
+    let files: [Manifest.File]
 
     init(_ export: ModelDetails) {
         modifiedAt = export.model.manifest.pulledAt
         details = OllamaModelDetails(export.model, family: export.modelType)
         template = export.chatTemplate ?? ""
+        chatTemplateStatus = export.chatTemplateError != nil ? "invalid" : (export.hasChatTemplate ? "present" : "missing")
+        chatTemplateError = export.chatTemplateError
         capabilities = template.contains("enable_thinking") ? ["completion", "thinking"] : ["completion"]
         var info = ["otensix.commit": export.model.manifest.commit]
         info["general.architecture"] = export.modelType
         modelInfo = info
         formats = export.formats
+        files = export.model.manifest.files
     }
 }
 
@@ -105,7 +111,11 @@ private struct OpenAIModelList: Encodable {
 
 extension Server {
     func tags() async throws -> Response {
-        try await jsonResponse(["models": store.list().map(Tag.init)])
+        do {
+            return try await jsonResponse(["models": store.list().map(Tag.init)])
+        } catch let error as ManifestError {
+            return try jsonResponse(["error": error.localizedDescription], status: .internalServerError)
+        }
     }
 
     func processes() async throws -> Response {

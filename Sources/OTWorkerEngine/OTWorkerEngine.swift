@@ -31,6 +31,7 @@ public actor OTWorkerEngine: Engine {
     private let shutdownTimeout: Duration
     private let cancellationTimeoutOverride: Duration?
     private let preparing = Mutex<[WorkerGeneration]>([])
+    private let processGroup = WorkerProcessGroup()
 
     private var process: WorkerProcess?
     private var exitingWorker: WorkerExit?
@@ -85,6 +86,11 @@ public actor OTWorkerEngine: Engine {
         if case .waiting(let timer) = exitingWorker { timer.cancel() }
         process?.closeInput()
         process?.reapAfterEOF(within: shutdownTimeout)
+    }
+
+    /// Kill the worker's isolated process group without waiting for shutdown.
+    nonisolated public func killProcessGroup() {
+        processGroup.killGroup()
     }
 
     @discardableResult
@@ -439,7 +445,9 @@ public actor OTWorkerEngine: Engine {
         stderrLines.removeAll()
         issue = nil
         pending = Pending(expected: .hello, receiver: .startup)
-        process = WorkerProcess(python: python, isolateProcessGroup: isolateProcessGroup) { [weak self] event in
+        if isolateProcessGroup && !processGroup.beginLaunch() { throw WorkerEngineError.closed }
+        process = WorkerProcess(python: python, isolateProcessGroup: isolateProcessGroup, processGroup: processGroup) {
+            [weak self] event in
             await self?.receive(event)
         }
         outgoing?.yield(hello)

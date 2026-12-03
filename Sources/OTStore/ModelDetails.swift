@@ -6,6 +6,7 @@ public struct ModelDetails: Sendable {
     public let modelType: String?
     public let formats: [String: Int]
     public let chatTemplate: String?
+    public let chatTemplateError: String?
     public var hasChatTemplate: Bool { chatTemplate != nil }
 
     init(model: StoredModel, blobs: BlobStore, selectTemplate: (String?, Data?) throws -> String?) throws {
@@ -38,16 +39,40 @@ public struct ModelDetails: Sendable {
             counts[head, default: 0] += 1
         }
         formats = counts
+        var selectedTemplate: String?
+        var templateError: String?
         if files.contains(where: { $0.path == "chat_template.jinja" }) {
-            guard let template = String(data: try readData("chat_template.jinja"), encoding: .utf8) else {
-                throw StoreError("\(model.name): chat_template.jinja is not valid UTF-8.")
+            let data = try readData("chat_template.jinja")
+            if let template = String(data: data, encoding: .utf8) {
+                do {
+                    selectedTemplate = try selectTemplate(template, nil)
+                } catch {
+                    templateError = "chat_template.jinja: \(templateErrorDescription(error))"
+                }
+            } else {
+                templateError = "chat_template.jinja is not valid UTF-8."
             }
-            chatTemplate = try selectTemplate(template, nil)
         } else if files.contains(where: { $0.path == "tokenizer_config.json" }) {
-            chatTemplate = try selectTemplate(nil, readData("tokenizer_config.json"))
-        } else {
-            chatTemplate = nil
+            let data = try readData("tokenizer_config.json")
+            do {
+                selectedTemplate = try selectTemplate(nil, data)
+            } catch {
+                templateError = "tokenizer_config.json: \(templateErrorDescription(error))"
+            }
         }
+        chatTemplate = selectedTemplate
+        chatTemplateError = templateError
+    }
+}
+
+private func templateErrorDescription(_ error: any Error) -> String {
+    switch error {
+    case DecodingError.typeMismatch(_, let context), DecodingError.valueNotFound(_, let context),
+         DecodingError.keyNotFound(_, let context), DecodingError.dataCorrupted(let context):
+        let path = context.codingPath.map(\.stringValue).joined(separator: ".")
+        return path.isEmpty ? context.debugDescription : "\(path): \(context.debugDescription)"
+    default:
+        return error.localizedDescription
     }
 }
 

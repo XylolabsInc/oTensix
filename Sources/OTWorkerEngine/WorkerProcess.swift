@@ -1,4 +1,9 @@
 import Subprocess
+#if canImport(Glibc)
+import Glibc
+#else
+import Darwin
+#endif
 
 struct WorkerProcess: Sendable {
     enum Event: Sendable {
@@ -13,7 +18,10 @@ struct WorkerProcess: Sendable {
     let task: Task<Void, Never>
     private let kill: AsyncStream<Void>.Continuation
 
-    init(python: String, isolateProcessGroup: Bool, event: @escaping @Sendable (Event) async -> Void) {
+    init(
+        python: String, isolateProcessGroup: Bool, processGroup: WorkerProcessGroup,
+        event: @escaping @Sendable (Event) async -> Void
+    ) {
         let (input, inputContinuation) = AsyncStream<[UInt8]>.makeStream()
         let (kill, killContinuation) = AsyncStream<Void>.makeStream()
         self.input = inputContinuation
@@ -21,7 +29,7 @@ struct WorkerProcess: Sendable {
         task = Task.detached {
             await Self.run(
                 python: python, isolateProcessGroup: isolateProcessGroup, input: input,
-                kill: kill, killContinuation: killContinuation, event: event
+                kill: kill, killContinuation: killContinuation, processGroup: processGroup, event: event
             )
         }
     }
@@ -58,6 +66,7 @@ struct WorkerProcess: Sendable {
         input: AsyncStream<[UInt8]>,
         kill: AsyncStream<Void>,
         killContinuation: AsyncStream<Void>.Continuation,
+        processGroup: WorkerProcessGroup,
         event: @escaping @Sendable (Event) async -> Void
     ) async {
         defer { killContinuation.finish() }
@@ -66,6 +75,7 @@ struct WorkerProcess: Sendable {
         if isolateProcessGroup { options.processGroupID = 0 }
         let teardown: [TeardownStep] = [.gracefulShutDown(allowedDurationToNextStep: .seconds(5))]
         options.teardownSequence = teardown
+        let exit: Result<String, any Error>
         do {
             let result = try await Subprocess.run(
                 executable,
@@ -76,6 +86,8 @@ struct WorkerProcess: Sendable {
                 output: .sequence,
                 error: .sequence
             ) { execution in
+                if isolateProcessGroup { processGroup.set(execution.processIdentifier.value) }
+                defer { if isolateProcessGroup { processGroup.clear() } }
                 await withTaskGroup(of: Void.self) { group in
                     group.addTask {
                         defer { killContinuation.finish() }
@@ -133,10 +145,28 @@ struct WorkerProcess: Sendable {
                     }
                     await group.waitForAll()
                 }
+                if isolateProcessGroup {
+                    // The worker may close its pipes before it exits; keep its group ID until then.
+                    let processID = execution.processIdentifier.value
+                    await Task.detached { await waitForExit(processID) }.value
+                }
             }
-            await event(.exited(.success(String(describing: result.terminationStatus))))
+            exit = .success(String(describing: result.terminationStatus))
         } catch {
-            await event(.exited(.failure(error)))
+            exit = .failure(error)
+        }
+        if isolateProcessGroup { processGroup.finishLaunch() }
+        await event(.exited(exit))
+    }
+
+    private static func waitForExit(_ processID: pid_t) async {
+        while true {
+            var info = siginfo_t()
+            // Subprocess still owns reaping the child.
+            let result = waitid(P_PID, id_t(processID), &info, WEXITED | WNOHANG | WNOWAIT)
+            if result == 0 && info.si_signo != 0 { return }
+            if result == -1 && errno != EINTR { return }
+            try? await Task.sleep(for: .milliseconds(50))
         }
     }
 }

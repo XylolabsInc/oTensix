@@ -13,7 +13,11 @@ struct Show: AsyncParsableCommand {
         let manifest = details.model.manifest
         print("Commit \(escapeControls(manifest.commit))")
         print("Model type \(escapeControls(details.modelType ?? "unknown"))")
-        print("Chat template \(details.hasChatTemplate ? "present" : "missing")")
+        if let error = details.chatTemplateError {
+            print("Chat template invalid: \(escapeControls(error))")
+        } else {
+            print("Chat template \(details.hasChatTemplate ? "present" : "missing")")
+        }
         print()
         printTable(["FORMAT", "MATRICES"], rows: details.formats.sorted { $0.key < $1.key }.map {
             [escapeControls($0.key), String($0.value)]

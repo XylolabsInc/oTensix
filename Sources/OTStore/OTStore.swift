@@ -187,7 +187,7 @@ public struct ModelStore: Sendable {
                     }
                     entries.append((name, url))
                 } catch {
-                    let reason = StoreError("Invalid manifest name \(url.path): \(error.localizedDescription)")
+                    let reason = ManifestError("Invalid manifest name \(url.path): \(error.localizedDescription)")
                     guard let onInvalid else { throw reason }
                     onInvalid(url, reason)
                 }
@@ -245,7 +245,7 @@ public struct ModelStore: Sendable {
             let manifest = try decode(Manifest.self, at: url, data: data)
             return try StoredModel(name: name, directory: modelURL(name), manifest: manifest, data: data)
         } catch {
-            throw StoreError("Could not read manifest \(url.path): \(error.localizedDescription)")
+            throw ManifestError("Could not read manifest \(url.path): \(error.localizedDescription)")
         }
     }
 

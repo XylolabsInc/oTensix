@@ -59,7 +59,7 @@ struct Run: AsyncParsableCommand {
         }
         let useKernels = kernels != nil || !(ProcessInfo.processInfo.environment["TENSIX_KERNELS"] ?? "").isEmpty
         let engine = OTWorkerEngine(logger: log.logger, isolateProcessGroup: true)
-        let interrupts = RunInterrupts(engine: engine)
+        let interrupts = RunInterrupts(engine: engine, exitAfterGeneration: !interactive)
         do {
             writeError("loading \(model.name)...\n")
             let loaded = try await engine.load(

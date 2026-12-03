@@ -152,6 +152,9 @@ public struct ModelStore: Sendable {
                 return try ModelName(repo: alias.repo, variant: alias.variant)
             }
         }
+        if let alias = defaultAliases[name] {
+            return try ModelName(repo: alias.repo, variant: alias.variant)
+        }
         throw ModelLookupError.notFound("Unknown model alias '\(name)'. Use hf.co/<org>/<repo>:<variant>.")
     }
 

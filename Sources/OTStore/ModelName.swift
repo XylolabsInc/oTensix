@@ -35,7 +35,7 @@ struct ModelName: Equatable, Sendable {
     }
 }
 
-struct ModelAlias: Decodable {
+struct ModelAlias: Decodable, Sendable {
     let repo: String
     let variant: String?
 }

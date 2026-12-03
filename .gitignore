@@ -1,0 +1,11 @@
+.build/
+.swiftpm/
+Package.resolved.bak
+*.xcodeproj/
+DerivedData/
+build/
+shim/build/
+__pycache__/
+*.pyc
+.DS_Store
+.otensix/

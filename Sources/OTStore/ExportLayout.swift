@@ -15,9 +15,15 @@ struct ExportLayout {
     init(tree: [HubFile], variant: String?) throws {
         folder = try Self.selectFolder(in: tree.map(\.path), variant: variant)
         let prefix = folder.map { $0 + "/" } ?? ""
+        let otherExports: Set<String> = folder == nil ? Set(tree.compactMap { file in
+            let parts = file.path.split(separator: "/", omittingEmptySubsequences: false)
+            return parts.count == 2 && parts[1] == "quant4.json" ? String(parts[0]) : nil
+        }) : []
         var paths: Set<String> = []
         var selected: [File] = []
         for source in tree where source.path.hasPrefix(prefix) {
+            let parts = source.path.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+            if folder == nil, parts.count == 2, otherExports.contains(String(parts[0])) { continue }
             let path = String(source.path.dropFirst(prefix.count))
             guard path.split(separator: "/", omittingEmptySubsequences: false)
                 .allSatisfy({ isPathComponent(String($0)) }), !path.isEmpty else {

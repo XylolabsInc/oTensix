@@ -53,6 +53,30 @@ func isPathComponent(_ value: String) -> Bool {
         && value.rangeOfCharacter(from: .controlCharacters) == nil
 }
 
+public func escapeControls(_ value: String, multiline: Bool = false) -> String {
+    var result = ""
+    for scalar in value.unicodeScalars {
+        let code = scalar.value
+        if multiline && (code == 9 || code == 10) {
+            result.unicodeScalars.append(scalar)
+        } else if code < 32 || (127...159).contains(code) {
+            switch code {
+            case 9: result += "\\t"
+            case 10: result += "\\n"
+            case 13: result += "\\r"
+            default: result += String(format: "\\u%04X", code)
+            }
+        } else {
+            result.unicodeScalars.append(scalar)
+        }
+    }
+    return result
+}
+
+func storeWarning(_ message: String) {
+    FileHandle.standardError.write(Data(("Warning: " + escapeControls(message) + "\n").utf8))
+}
+
 struct StoreError: LocalizedError {
     let message: String
 
@@ -60,7 +84,7 @@ struct StoreError: LocalizedError {
         self.message = message
     }
 
-    var errorDescription: String? { message }
+    var errorDescription: String? { escapeControls(message) }
 }
 
 public enum ModelLookupError: LocalizedError {
@@ -69,7 +93,7 @@ public enum ModelLookupError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .invalid(let message), .notFound(let message): message
+        case .invalid(let message), .notFound(let message): escapeControls(message)
         }
     }
 }

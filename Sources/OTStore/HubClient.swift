@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import AsyncHTTPClient
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#else
+import Darwin
+#endif
 
 struct HubFile: Decodable, Sendable {
     struct LFS: Decodable, Sendable {
@@ -51,7 +56,11 @@ struct HubClient {
               endpoint.query == nil, endpoint.fragment == nil else {
             throw StoreError("Invalid HF_ENDPOINT. Expected an HTTP or HTTPS URL.")
         }
-        token = environment["HF_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
+        let token = environment["HF_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
+        if token != nil, endpoint.scheme?.lowercased() == "http", !Self.isLoopback(endpoint) {
+            throw StoreError("Refusing to send HF_TOKEN over HTTP to HF_ENDPOINT '\(address)'.")
+        }
+        self.token = token
         self.endpoint = endpoint
         http = HTTPClient(configuration: .init(
             redirectConfiguration: .disallow,
@@ -180,6 +189,27 @@ struct HubClient {
         let scheme = url.scheme?.lowercased()
         return (scheme == "https" || scheme == "http") && url.host?.isEmpty == false
             && url.user == nil && url.password == nil
+    }
+
+    private static func isLoopback(_ url: URL) -> Bool {
+        guard var host = url.host?.lowercased() else { return false }
+        if host == "localhost" || host == "localhost." { return true }
+        if host.hasPrefix("["), host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        var ipv4 = in_addr()
+        if host.withCString({ inet_pton(AF_INET, $0, &ipv4) }) == 1 {
+            return withUnsafeBytes(of: &ipv4) { $0.first == 127 }
+        }
+        var ipv6 = in6_addr()
+        if host.withCString({ inet_pton(AF_INET6, $0, &ipv6) }) == 1 {
+            return withUnsafeBytes(of: &ipv6) { bytes in
+                (bytes.dropLast().allSatisfy { $0 == 0 } && bytes.last == 1)
+                    || (bytes.prefix(10).allSatisfy { $0 == 0 } && bytes[10] == 255
+                        && bytes[11] == 255 && bytes[12] == 127)
+            }
+        }
+        return false
     }
 
     private func isHubOrigin(_ url: URL) -> Bool {

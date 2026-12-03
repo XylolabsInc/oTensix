@@ -12,12 +12,31 @@ public struct ModelDetails: Sendable {
         self.model = model
         let files = model.manifest.files
 
-        func read<T: Decodable>(_ type: T.Type, _ path: String) throws -> T {
+        func readData(_ path: String) throws -> Data {
             guard let file = files.first(where: { $0.path == path }) else {
                 throw StoreError("\(model.name) has no \(path).")
             }
+            let limit: Int64 = 64 * 1024 * 1024
+            guard file.size <= limit else {
+                throw StoreError("\(model.name): \(path) exceeds the 64 MiB metadata limit.")
+            }
             let url = blobs.url(for: file.sha256)
-            let data = try Data(contentsOf: url)
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            var data = Data()
+            while Int64(data.count) <= file.size {
+                let count = min(1024 * 1024, Int(file.size) + 1 - data.count)
+                guard let bytes = try handle.read(upToCount: count), !bytes.isEmpty else { break }
+                data.append(bytes)
+            }
+            guard Int64(data.count) == file.size else {
+                throw StoreError("\(model.name): \(path) does not match its manifest size.")
+            }
+            return data
+        }
+
+        func read<T: Decodable>(_ type: T.Type, _ path: String) throws -> T {
+            let data = try readData(path)
             return try decode(type, at: model.directory.appendingPathComponent(path), data: data)
         }
 
@@ -34,9 +53,12 @@ public struct ModelDetails: Sendable {
             counts[head, default: 0] += 1
         }
         formats = counts
-        if let file = files.first(where: { $0.path == "chat_template.jinja" }) {
+        if files.contains(where: { $0.path == "chat_template.jinja" }) {
             hasChatTemplate = true
-            chatTemplate = try String(contentsOf: blobs.url(for: file.sha256), encoding: .utf8)
+            guard let template = String(data: try readData("chat_template.jinja"), encoding: .utf8) else {
+                throw StoreError("\(model.name): chat_template.jinja is not valid UTF-8.")
+            }
+            chatTemplate = template
         } else if files.contains(where: { $0.path == "tokenizer_config.json" }) {
             let tokenizer = try read(TokenizerConfig.self, "tokenizer_config.json")
             hasChatTemplate = tokenizer.hasChatTemplate

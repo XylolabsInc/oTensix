@@ -9,6 +9,6 @@ struct Remove: AsyncParsableCommand {
 
     func run() async throws {
         let removed = try await ModelStore().remove(name)
-        print("deleted \(removed)")
+        print("deleted \(escapeControls(removed))")
     }
 }

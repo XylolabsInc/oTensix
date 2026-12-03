@@ -57,6 +57,6 @@ private func render(_ progress: PullProgress, tty: Bool) {
     guard tty || finished else { return }
     let prefix = tty ? "\r\u{001B}[2K" : ""
     let suffix = finished ? "\n" : ""
-    let line = "\(prefix)\(progress.path)  \(progress.total) B  \(status)\(suffix)"
+    let line = "\(prefix)\(escapeControls(progress.path))  \(progress.total) B  \(status)\(suffix)"
     FileHandle.standardOutput.write(Data(line.utf8))
 }

@@ -10,7 +10,7 @@ struct List: AsyncParsableCommand {
         let models = try await ModelStore().list()
         let sizes = ByteCountFormatter()
         let rows = models.map { model in
-            [model.name, model.id, sizes.string(fromByteCount: model.size),
+            [escapeControls(model.name), model.id, sizes.string(fromByteCount: model.size),
              model.manifest.pulledAt.formatted(.relative(presentation: .named))]
         }
         printTable(["NAME", "ID", "SIZE", "MODIFIED"], rows: rows)

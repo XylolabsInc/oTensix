@@ -33,13 +33,23 @@ public struct ModelStore: Sendable {
         progress: @Sendable (PullProgress) -> Void = { _ in }
     ) async throws -> StoredModel {
         try await withStoreLock(in: blobs.partial, exclusive: true) {
+            try recoverInstalls(in: home)
             let requested = try resolve(name, variant: variant)
             var knownBlobs: [String: String] = [:]
+            var referenced: Set<String> = []
+            var unreadable = false
             for (name, url) in try manifestEntries() {
-                for file in try readManifest(name, at: url).manifest.files {
-                    knownBlobs[file.gitOID] = file.sha256
+                do {
+                    for file in try readManifest(name, at: url).manifest.files {
+                        knownBlobs[file.gitOID] = file.sha256
+                        referenced.insert(file.sha256)
+                    }
+                } catch {
+                    unreadable = true
+                    storeWarning("Skipping unreadable manifest \(url.path): \(error.localizedDescription)")
                 }
             }
+            if !unreadable { collectGarbageWarning(referenced: referenced) }
             let hub = try HubClient()
             let selected: ModelName
             let commit: String
@@ -70,8 +80,9 @@ public struct ModelStore: Sendable {
     }
 
     public func list() async throws -> [StoredModel] {
-        try await withStoreLock(in: blobs.partial, exclusive: false) {
-            try manifestEntries().map { try readManifest($0, at: $1) }.sorted {
+        try await withStoreLock(in: blobs.partial, exclusive: true) {
+            try recoverInstalls(in: home)
+            return try manifestEntries().map { try readManifest($0, at: $1) }.sorted {
                 if $0.manifest.pulledAt == $1.manifest.pulledAt { return $0.name < $1.name }
                 return $0.manifest.pulledAt > $1.manifest.pulledAt
             }
@@ -79,7 +90,8 @@ public struct ModelStore: Sendable {
     }
 
     public func show(_ name: String) async throws -> ModelDetails {
-        try await withStoreLock(in: blobs.partial, exclusive: false) {
+        try await withStoreLock(in: blobs.partial, exclusive: true) {
+            try recoverInstalls(in: home)
             let stored = try installedName(for: name)
             let model = try readManifest(stored, at: manifestURL(stored))
             return try ModelDetails(model: model, blobs: blobs)
@@ -87,7 +99,8 @@ public struct ModelStore: Sendable {
     }
 
     public func model(_ name: String) async throws -> StoredModel {
-        try await withStoreLock(in: blobs.partial, exclusive: false) {
+        try await withStoreLock(in: blobs.partial, exclusive: true) {
+            try recoverInstalls(in: home)
             let stored = try installedName(for: name)
             return try readManifest(stored, at: manifestURL(stored))
         }
@@ -96,15 +109,19 @@ public struct ModelStore: Sendable {
     @discardableResult
     public func remove(_ name: String) async throws -> String {
         try await withStoreLock(in: blobs.partial, exclusive: true) {
+            try recoverInstalls(in: home)
             let removed = try installedName(for: name)
             var referenced: Set<String> = []
-            for (name, url) in try manifestEntries() where name != removed {
-                referenced.formUnion(try readManifest(name, at: url).manifest.files.map(\.sha256))
+            for (name, url) in try manifestEntries() {
+                let manifest = try readManifest(name, at: url).manifest
+                if name != removed {
+                    referenced.formUnion(manifest.files.map(\.sha256))
+                }
             }
             try replaceModelDirectory(modelURL(removed), with: nil) {
                 try FileManager.default.removeItem(at: manifestURL(removed))
             }
-            try collectGarbage(referenced: referenced)
+            collectGarbageWarning(referenced: referenced)
             return removed.canonical
         }
     }
@@ -161,8 +178,7 @@ public struct ModelStore: Sendable {
         if let repo {
             let directory = manifests.appendingPathComponent(repo, isDirectory: true)
             return try children(of: directory).compactMap { url in
-                guard url.pathExtension == "json",
-                      try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { return nil }
+                guard url.pathExtension == "json" else { return nil }
                 let name = try ModelName(repo: repo, diskVariant: url.deletingPathExtension().lastPathComponent)
                 return (name, url)
             }
@@ -187,9 +203,17 @@ public struct ModelStore: Sendable {
     }
 
     private func readManifest(_ name: ModelName, at url: URL) throws -> StoredModel {
-        let data = try Data(contentsOf: url)
-        let manifest = try decode(Manifest.self, at: url, data: data)
-        return try StoredModel(name: name, directory: modelURL(name), manifest: manifest, data: data)
+        do {
+            guard let attributes = try attributesIfPresent(url),
+                  (attributes[.type] as? FileAttributeType) == .typeRegular else {
+                throw StoreError("Manifest is not a regular file.")
+            }
+            let data = try Data(contentsOf: url)
+            let manifest = try decode(Manifest.self, at: url, data: data)
+            return try StoredModel(name: name, directory: modelURL(name), manifest: manifest, data: data)
+        } catch {
+            throw StoreError("Could not read manifest \(url.path): \(error.localizedDescription)")
+        }
     }
 
     private func install(_ manifest: Manifest, as name: ModelName) throws -> StoredModel {
@@ -203,10 +227,13 @@ public struct ModelStore: Sendable {
         }
         try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.createDirectory(at: manifestFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let staging = destination.deletingLastPathComponent()
-            .appendingPathComponent(".stage-" + UUID().uuidString, isDirectory: true)
+        let transaction = transactionURL(in: home, for: name)
+        try fm.createDirectory(at: transaction.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: transaction, withIntermediateDirectories: false)
+        var ready = false
+        defer { if !ready { try? removeIfPresent(transaction) } }
+        let staging = transaction.appendingPathComponent("new-model", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
-        defer { try? removeIfPresent(staging) }
 
         for file in manifest.files {
             let link = staging.appendingPathComponent(file.path)
@@ -216,25 +243,44 @@ public struct ModelStore: Sendable {
             let target = String(repeating: "../", count: levels) + "blobs/" + blobs.url(for: file.sha256).lastPathComponent
             try fm.createSymbolicLink(atPath: link.path, withDestinationPath: target)
         }
-        try replaceModelDirectory(destination, with: staging) {
-            try data.write(to: manifestFile, options: .atomic)
-        }
+        try data.write(to: transaction.appendingPathComponent("new-manifest"), options: .atomic)
+        try Data().write(to: transaction.appendingPathComponent("ready"), options: .atomic)
+        ready = true
+        try finishInstall(in: home, name: name)
         return stored
+    }
+
+    private func collectGarbageWarning(referenced: Set<String>) {
+        do {
+            try collectGarbage(referenced: referenced)
+        } catch {
+            storeWarning("Garbage collection incomplete; unreferenced blobs or partial downloads were left: \(error.localizedDescription)")
+        }
     }
 
     private func collectGarbage(referenced: Set<String>) throws {
         let fm = FileManager.default
-        for url in try children(of: blobs.directory) where url.lastPathComponent.hasPrefix("sha256-") {
+        func entries(in directory: URL) throws -> [URL] {
+            do { return try children(of: directory) }
+            catch { throw StoreError("Could not inspect \(directory.path): \(error.localizedDescription)") }
+        }
+        func remove(_ url: URL) throws {
+            do { try fm.removeItem(at: url) }
+            catch { throw StoreError("Could not remove \(url.path): \(error.localizedDescription)") }
+        }
+        for url in try entries(in: blobs.directory) where url.lastPathComponent.hasPrefix("sha256-") {
             let digest = String(url.lastPathComponent.dropFirst("sha256-".count))
             if isHexDigest(digest, length: 64), !referenced.contains(digest), !url.hasDirectoryPath {
-                try fm.removeItem(at: url)
+                try remove(url)
             }
         }
         let stale = Date().addingTimeInterval(-24 * 60 * 60)
-        for url in try children(of: blobs.partial) where url.pathExtension == "part" && !url.hasDirectoryPath {
-            let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        for url in try entries(in: blobs.partial) where url.pathExtension == "part" && !url.hasDirectoryPath {
+            let date: Date?
+            do { date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+            catch { throw StoreError("Could not inspect \(url.path): \(error.localizedDescription)") }
             if let date, date < stale {
-                try fm.removeItem(at: url)
+                try remove(url)
             }
         }
     }

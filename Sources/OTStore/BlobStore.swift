@@ -67,7 +67,12 @@ struct BlobStore: Sendable {
                 let sha256 = try await transfer(part, source: source, hub: hub, repo: repo, commit: commit) {
                     report(.downloading, $0)
                 }
-                try atomicRename(part, to: url(for: sha256))
+                let destination = url(for: sha256)
+                if let attributes = try attributesIfPresent(destination),
+                   (attributes[.type] as? FileAttributeType) != .typeRegular {
+                    try removeIfPresent(destination)
+                }
+                try atomicRename(part, to: destination)
                 report(corrupt ? .repaired : .downloaded, size)
                 return manifestFile(sha256)
             } catch let mismatch as IntegrityMismatch {

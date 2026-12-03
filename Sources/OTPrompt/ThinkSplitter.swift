@@ -23,6 +23,14 @@ public struct ThinkSplitter: Sendable {
 
     public init() {}
 
+    public init(renderedPrompt: String) {
+        if let open = renderedPrompt.range(of: "<think>", options: [.backwards, .literal]) {
+            isReasoning = renderedPrompt.range(
+                of: "</think>", options: .literal, range: open.upperBound..<renderedPrompt.endIndex
+            ) == nil
+        }
+    }
+
     public mutating func append(_ text: String) -> Delta {
         pending += text
         var delta = Delta()

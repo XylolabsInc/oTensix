@@ -9,6 +9,7 @@ public struct IncrementalDetokenizer: Sendable {
     private var ids: [Int] = []
     // Keep the tokens from the last emission as left context for the next decode.
     private var read = 0
+    private var stopped = false
 
     init(tokenizer: any Tokenizer, stopIDs: Set<UInt32>) {
         self.tokenizer = tokenizer
@@ -16,9 +17,19 @@ public struct IncrementalDetokenizer: Sendable {
     }
 
     public mutating func append(_ id: UInt32) throws -> String {
-        guard !stopIDs.contains(id) else { return "" }
+        guard !stopped else { return "" }
+        if stopIDs.contains(id) {
+            stopped = true
+            return ""
+        }
         ids.append(Int(id))
         return readText(finishing: false)
+    }
+
+    public mutating func reset() {
+        ids.removeAll()
+        read = 0
+        stopped = false
     }
 
     /// Flush a terminal replacement character even if it came from incomplete UTF-8.

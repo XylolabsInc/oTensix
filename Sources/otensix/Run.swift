@@ -43,8 +43,11 @@ struct Run: AsyncParsableCommand {
         let model: StoredModel
         do {
             model = try await store.model(name)
-        } catch ModelLookupError.notFound {
-            throw RunError("pull it first: otensix pull \(name)")
+        } catch ModelLookupError.notFound(let message) {
+            if message.hasPrefix("Unknown model alias '") {
+                throw RunError("no model or alias named \(escapeControls(name)); use hf.co/<org>/<repo>:<variant>")
+            }
+            throw RunError("pull it first: otensix pull \(escapeControls(name))")
         }
 
         let interactive = prompt == nil && isatty(STDIN_FILENO) == 1
@@ -63,6 +66,7 @@ struct Run: AsyncParsableCommand {
                 ModelRef(exportDir: model.directory.path, name: model.name),
                 LoadOptions(maxSeq: maxSeq, trace: trace, traceMB: traceMB, deviceID: deviceID, kernels: useKernels)
             )
+            if interrupts.isTerminating { throw ExitCode(130) }
             writeError("loaded \(model.name) in \(formatSeconds(loaded.seconds)) s\n")
             if let input {
                 let result = try await answer(input, messages: [], tokenizer: tokenizer, interrupts: interrupts)
@@ -72,8 +76,10 @@ struct Run: AsyncParsableCommand {
                 try await chat(tokenizer: tokenizer, interrupts: interrupts)
                 await engine.shutdown()
             }
+            if interrupts.isTerminating { throw ExitCode(130) }
         } catch {
             await engine.shutdown()
+            if interrupts.isTerminating { throw ExitCode(130) }
             if error is ExitCode { throw error }
             writeError(oneLine(error) + "\n")
             log.printTail()
@@ -85,7 +91,10 @@ struct Run: AsyncParsableCommand {
         var messages: [[String: any Sendable]] = []
         while true {
             writeOutput("> ")
-            guard let line = readLine() else { break }
+            guard let line = readLine() else {
+                writeOutput("\n")
+                break
+            }
             if line.trimmingCharacters(in: .whitespacesAndNewlines) == "/bye" { break }
             if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
             messages.append(["role": "user", "content": line])
@@ -107,11 +116,16 @@ struct Run: AsyncParsableCommand {
             ? (messages.isEmpty ? input : messages.compactMap { $0["content"] as? String }.joined(separator: "\n"))
             : try tokenizer.chatPrompt(chatMessages, thinking: think)
         let promptIDs = (raw ? tokenizer.templateBOS : []) + (try tokenizer.encode(rendered))
-        let chat = !messages.isEmpty
-        var output = RunOutput(tokenizer: tokenizer, chat: chat, showThinking: think, rendered: rendered)
+        guard !promptIDs.isEmpty else { throw RunError("prompt is empty (no token IDs)") }
+        guard promptIDs.count <= maxSeq else {
+            throw RunError("prompt has \(promptIDs.count) tokens, exceeding --max-seq \(maxSeq)")
+        }
+        var output = RunOutput(tokenizer: tokenizer, splitThinking: !raw, showThinking: think, rendered: rendered)
         var newIDs: [UInt32] = []
         var done: DoneInfo?
-        let stream = interrupts.begin(promptIDs, GenerateParams(maxNew: maxNew, stopIDs: tokenizer.stopIDs.sorted()))
+        guard let stream = interrupts.begin(promptIDs, GenerateParams(maxNew: maxNew, stopIDs: tokenizer.stopIDs.sorted())) else {
+            throw ExitCode(130)
+        }
         do {
             for try await event in stream {
                 switch event {

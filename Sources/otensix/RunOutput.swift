@@ -12,20 +12,18 @@ import Darwin
 
 struct RunOutput {
     private var detokenizer: IncrementalDetokenizer
-    private var splitter = ThinkSplitter()
-    private let chat: Bool
+    private var splitter: ThinkSplitter
+    private let splitThinking: Bool
     private let showThinking: Bool
     private let color: Bool
     private(set) var text = ""
 
-    init(tokenizer: OTPrompt, chat: Bool, showThinking: Bool, rendered: String) {
+    init(tokenizer: OTPrompt, splitThinking: Bool, showThinking: Bool, rendered: String) {
         detokenizer = tokenizer.makeDetokenizer()
-        self.chat = chat
+        splitter = ThinkSplitter(renderedPrompt: rendered)
+        self.splitThinking = splitThinking
         self.showThinking = showThinking
         color = isatty(STDOUT_FILENO) == 1
-        if chat && rendered.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("<think>") {
-            _ = splitter.append("<think>")
-        }
     }
 
     mutating func append(_ id: UInt32) throws {
@@ -34,12 +32,12 @@ struct RunOutput {
 
     mutating func finish() throws {
         emit(try detokenizer.finish())
-        if chat { display(splitter.finish()) }
+        if splitThinking { display(splitter.finish()) }
     }
 
     private mutating func emit(_ chunk: String) {
         text += chunk
-        if chat {
+        if splitThinking {
             var rest = chunk[...]
             while let end = rest.firstIndex(of: ">") {
                 let next = rest.index(after: end)

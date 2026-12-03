@@ -16,6 +16,7 @@ final class RunInterrupts: @unchecked Sendable {
     private let lock = NSLock()
     private var active = false
     private var interrupted = false
+    private var terminating = false
     private var cancellation: Task<Void, Never>?
 
     init(engine: OTWorkerEngine) {
@@ -28,8 +29,11 @@ final class RunInterrupts: @unchecked Sendable {
 
     deinit { source.cancel() }
 
-    func begin(_ ids: [UInt32], _ params: GenerateParams) -> AsyncThrowingStream<TokenEvent, any Error> {
+    var isTerminating: Bool { lock.withLock { terminating } }
+
+    func begin(_ ids: [UInt32], _ params: GenerateParams) -> AsyncThrowingStream<TokenEvent, any Error>? {
         lock.withLock {
+            guard !terminating else { return nil }
             let stream = engine.generate(ids, params)
             active = true
             interrupted = false
@@ -49,14 +53,23 @@ final class RunInterrupts: @unchecked Sendable {
     }
 
     private func receive() {
-        let wasActive = lock.withLock {
-            guard active else { return false }
-            if !interrupted {
-                interrupted = true
-                cancellation = Task { [engine] in await engine.cancel() }
+        let shouldTerminate = lock.withLock {
+            if active {
+                if !interrupted {
+                    interrupted = true
+                    cancellation = Task { [engine] in await engine.cancel() }
+                }
+                return false
             }
+            guard !terminating else { return false }
+            terminating = true
             return true
         }
-        if !wasActive { _exit(130) }
+        if shouldTerminate {
+            Task { [engine] in
+                await engine.shutdown()
+                exit(130)
+            }
+        }
     }
 }

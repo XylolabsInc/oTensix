@@ -17,18 +17,12 @@ public struct ThinkSplitter: Sendable {
         }
     }
 
-    private var isReasoning = false
+    private var isReasoning: Bool
     private var pending = ""
     private var delimiter: String { isReasoning ? "</think>" : "<think>" }
 
-    public init() {}
-
-    public init(renderedPrompt: String) {
-        if let open = renderedPrompt.range(of: "<think>", options: [.backwards, .literal]) {
-            isReasoning = renderedPrompt.range(
-                of: "</think>", options: .literal, range: open.upperBound..<renderedPrompt.endIndex
-            ) == nil
-        }
+    public init(startsInReasoning: Bool = false) {
+        isReasoning = startsInReasoning
     }
 
     public mutating func append(_ text: String) -> Delta {

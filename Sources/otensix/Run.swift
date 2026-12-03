@@ -112,15 +112,18 @@ struct Run: AsyncParsableCommand {
         interrupts: RunInterrupts
     ) async throws -> (text: String, interrupted: Bool) {
         let chatMessages: [[String: any Sendable]] = messages.isEmpty ? [["role": "user", "content": input]] : messages
-        let rendered = raw
-            ? (messages.isEmpty ? input : messages.compactMap { $0["content"] as? String }.joined(separator: "\n"))
-            : try tokenizer.chatPrompt(chatMessages, thinking: think)
-        let promptIDs = (raw ? tokenizer.templateBOS : []) + (try tokenizer.encode(rendered))
+        let rendered = raw ? nil : try tokenizer.renderChatPrompt(chatMessages, thinking: think)
+        let text = rendered?.text
+            ?? (messages.isEmpty ? input : messages.compactMap { $0["content"] as? String }.joined(separator: "\n"))
+        let promptIDs = (raw ? tokenizer.templateBOS : []) + (try tokenizer.encode(text))
         guard !promptIDs.isEmpty else { throw RunError("prompt is empty (no token IDs)") }
         guard promptIDs.count <= maxSeq else {
             throw RunError("prompt has \(promptIDs.count) tokens, exceeding --max-seq \(maxSeq)")
         }
-        var output = RunOutput(tokenizer: tokenizer, splitThinking: !raw, showThinking: think, rendered: rendered)
+        var output = RunOutput(
+            tokenizer: tokenizer, splitThinking: !raw, showThinking: think,
+            startsInReasoning: rendered?.startsInReasoning ?? false
+        )
         var newIDs: [UInt32] = []
         var done: DoneInfo?
         guard let stream = interrupts.begin(promptIDs, GenerateParams(maxNew: maxNew, stopIDs: tokenizer.stopIDs.sorted())) else {

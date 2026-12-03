@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import ArgumentParser
+import OTPrompt
 import OTStore
 
 struct Show: AsyncParsableCommand {
@@ -8,7 +9,7 @@ struct Show: AsyncParsableCommand {
     @Argument(help: "A model name or alias.") var name: String
 
     func run() async throws {
-        let details = try await ModelStore().show(name)
+        let details = try await ModelStore().show(name, selectTemplate: selectChatTemplate)
         let manifest = details.model.manifest
         print("Commit \(escapeControls(manifest.commit))")
         print("Model type \(escapeControls(details.modelType ?? "unknown"))")

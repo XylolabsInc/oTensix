@@ -6,6 +6,11 @@ import Tokenizers
 
 public typealias ChatMessage = [String: any Sendable]
 
+public struct ChatPrompt: Sendable {
+    public let text: String
+    public let startsInReasoning: Bool
+}
+
 public struct OTPrompt: Sendable {
     private let tokenizer: any Tokenizer
     private let template: PromptTemplate
@@ -25,7 +30,7 @@ public struct OTPrompt: Sendable {
         if !template.bosToken.isEmpty,
             let id = tokenizer.convertTokenToId(template.bosToken),
             let sample = try? template.render([["role": "user", "content": "x"]], thinking: false),
-            sample.utf8.starts(with: template.bosToken.utf8)
+            sample.text.utf8.starts(with: template.bosToken.utf8)
         {
             templateBOS = [UInt32(id)]
         } else {
@@ -38,7 +43,11 @@ public struct OTPrompt: Sendable {
     }
 
     public func chatPrompt(_ messages: [ChatMessage], thinking: Bool = false) throws -> String {
-        try template.render(messages, thinking: thinking)
+        try template.render(messages, thinking: thinking).text
+    }
+
+    public func renderChatPrompt(_ messages: [ChatMessage], thinking: Bool = false) throws -> ChatPrompt {
+        try template.render(messages, thinking: thinking, detectReasoning: true)
     }
 
     public func makeDetokenizer() -> IncrementalDetokenizer {

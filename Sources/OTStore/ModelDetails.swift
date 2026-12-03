@@ -5,10 +5,10 @@ public struct ModelDetails: Sendable {
     public let model: StoredModel
     public let modelType: String?
     public let formats: [String: Int]
-    public let hasChatTemplate: Bool
     public let chatTemplate: String?
+    public var hasChatTemplate: Bool { chatTemplate != nil }
 
-    init(model: StoredModel, blobs: BlobStore) throws {
+    init(model: StoredModel, blobs: BlobStore, selectTemplate: (String?, Data?) throws -> String?) throws {
         self.model = model
         let files = model.manifest.files
 
@@ -39,17 +39,13 @@ public struct ModelDetails: Sendable {
         }
         formats = counts
         if files.contains(where: { $0.path == "chat_template.jinja" }) {
-            hasChatTemplate = true
             guard let template = String(data: try readData("chat_template.jinja"), encoding: .utf8) else {
                 throw StoreError("\(model.name): chat_template.jinja is not valid UTF-8.")
             }
-            chatTemplate = template
+            chatTemplate = try selectTemplate(template, nil)
         } else if files.contains(where: { $0.path == "tokenizer_config.json" }) {
-            let tokenizer = try read(TokenizerConfig.self, "tokenizer_config.json")
-            hasChatTemplate = tokenizer.hasChatTemplate
-            chatTemplate = tokenizer.chatTemplate
+            chatTemplate = try selectTemplate(nil, readData("tokenizer_config.json"))
         } else {
-            hasChatTemplate = false
             chatTemplate = nil
         }
     }
@@ -91,26 +87,5 @@ private struct Quantization: Decodable {
     enum CodingKeys: String, CodingKey {
         case layers
         case head = "lm_head"
-    }
-}
-
-private struct TokenizerConfig: Decodable {
-    let hasChatTemplate: Bool
-    let chatTemplate: String?
-
-    enum CodingKeys: String, CodingKey { case chatTemplate = "chat_template" }
-
-    init(from decoder: any Decoder) throws {
-        let config = try decoder.container(keyedBy: CodingKeys.self)
-        chatTemplate = try? config.decode(String.self, forKey: .chatTemplate)
-        if let string = chatTemplate {
-            hasChatTemplate = !string.isEmpty
-        } else if let list = try? config.nestedUnkeyedContainer(forKey: .chatTemplate) {
-            hasChatTemplate = !list.isAtEnd
-        } else if let object = try? config.decode([String: String].self, forKey: .chatTemplate) {
-            hasChatTemplate = !object.isEmpty
-        } else {
-            hasChatTemplate = false
-        }
     }
 }

@@ -2,6 +2,7 @@
 import Foundation
 import Hummingbird
 import OTScheduler
+import OTPrompt
 import OTStore
 
 private struct OllamaModelDetails: Encodable {
@@ -116,7 +117,8 @@ extension Server {
 
     func show(_ request: Request) async throws -> Response {
         let body = try await decodeJSON(ModelBody.self, from: request)
-        return try await jsonResponse(ShowResponse(store.show(body.requestedModel())))
+        let details = try await store.show(body.requestedModel(), selectTemplate: selectChatTemplate)
+        return try jsonResponse(ShowResponse(details))
     }
 
     func delete(_ request: Request) async throws -> Response {

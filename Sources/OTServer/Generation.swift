@@ -41,7 +41,7 @@ extension Server {
 
         try Task.checkCancellation()
         let prompt = try await OTPrompt(exportDirectory: model.directory)
-        let (ids, renderedPrompt) = try preparePrompt(input, using: prompt)
+        let (ids, startsInReasoning) = try preparePrompt(input, using: prompt)
         guard ids.count <= input.maxSeq else {
             throw APIError.badRequest(
                 "Prompt uses \(ids.count) tokens, exceeding num_ctx (\(input.maxSeq) rounded).", param: "num_ctx"
@@ -58,7 +58,7 @@ extension Server {
 
         var detokenizer = prompt.makeDetokenizer()
         var stop = StopMatcher(stops: input.stops)
-        var think = ThinkSplitter(renderedPrompt: renderedPrompt)
+        var think = ThinkSplitter(startsInReasoning: startsInReasoning)
         var done: DoneInfo?
         var generatedCount = 0
         func emit(_ delta: GenerationText) throws {
@@ -125,19 +125,19 @@ extension Server {
         return result
     }
 
-    private func preparePrompt(_ input: GenerationInput, using tokenizer: OTPrompt) throws -> ([UInt32], String) {
-        if !input.hasInput && !input.route.isOpenAI { return ([], "") }
+    private func preparePrompt(_ input: GenerationInput, using tokenizer: OTPrompt) throws -> ([UInt32], Bool) {
+        if !input.hasInput && !input.route.isOpenAI { return ([], false) }
         if input.raw {
             let ids = tokenizer.templateBOS + (try tokenizer.encode(input.prompt))
             guard !ids.isEmpty else {
                 throw APIError.badRequest("Field 'prompt' must produce at least one token.", param: "prompt")
             }
-            return (ids, input.prompt)
+            return (ids, false)
         }
         var messages = input.messages
         if !input.route.isChat { messages.append(["role": "user", "content": input.prompt]) }
-        let rendered = try tokenizer.chatPrompt(messages, thinking: input.think)
-        return (try tokenizer.encode(rendered), rendered)
+        let rendered = try tokenizer.renderChatPrompt(messages, thinking: input.think)
+        return (try tokenizer.encode(rendered.text), rendered.startsInReasoning)
     }
 }
 

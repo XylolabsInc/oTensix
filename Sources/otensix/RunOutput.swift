@@ -18,9 +18,9 @@ struct RunOutput {
     private let color: Bool
     private(set) var text = ""
 
-    init(tokenizer: OTPrompt, splitThinking: Bool, showThinking: Bool, rendered: String) {
+    init(tokenizer: OTPrompt, splitThinking: Bool, showThinking: Bool, startsInReasoning: Bool) {
         detokenizer = tokenizer.makeDetokenizer()
-        splitter = ThinkSplitter(renderedPrompt: rendered)
+        splitter = ThinkSplitter(startsInReasoning: startsInReasoning)
         self.splitThinking = splitThinking
         self.showThinking = showThinking
         color = isatty(STDOUT_FILENO) == 1

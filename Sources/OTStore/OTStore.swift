@@ -93,12 +93,14 @@ public struct ModelStore: Sendable {
         }
     }
 
-    public func show(_ name: String) async throws -> ModelDetails {
+    public func show(
+        _ name: String, selectTemplate: @Sendable (String?, Data?) throws -> String?
+    ) async throws -> ModelDetails {
         try await withStoreLock(in: blobs.partial, exclusive: true) {
             try recoverInstalls(in: home)
             let stored = try installedName(for: name)
             let model = try readManifest(stored, at: manifestURL(stored))
-            return try ModelDetails(model: model, blobs: blobs)
+            return try ModelDetails(model: model, blobs: blobs, selectTemplate: selectTemplate)
         }
     }
 

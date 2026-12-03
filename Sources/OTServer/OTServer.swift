@@ -7,11 +7,16 @@ public struct Server: Sendable {
     let store: ModelStore
     let scheduler: Scheduler
     let strictSampling: Bool
+    let contextLength: Int
 
-    public init(store: ModelStore = ModelStore(), scheduler: Scheduler, strictSampling: Bool = false) {
+    public init(
+        store: ModelStore = ModelStore(), scheduler: Scheduler,
+        strictSampling: Bool = false, contextLength: Int = 4096
+    ) {
         self.store = store
         self.scheduler = scheduler
         self.strictSampling = strictSampling
+        self.contextLength = contextLength
     }
 
     public func run(on address: ServerAddress) async throws {
@@ -47,7 +52,9 @@ public struct Server: Sendable {
         _ route: GenerationRoute, _ request: Request, _ context: ServerContext
     ) async throws -> Response {
         let body = try await decodeJSON(GenerationBody.self, from: request)
-        let input = try GenerationInput(body, route: route, strictSampling: strictSampling)
+        let input = try GenerationInput(
+            body, route: route, strictSampling: strictSampling, defaultContextLength: contextLength
+        )
         if route.isOpenAI { return try await openAIGeneration(input, context: context) }
         return try await ollamaGeneration(input, context: context)
     }

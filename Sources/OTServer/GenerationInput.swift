@@ -28,7 +28,7 @@ struct GenerationInput: Sendable {
     var maxSeq: Int { ((numCtx + 31) / 32) * 32 }
     var hasInput: Bool { route.isChat ? !messages.isEmpty : !prompt.isEmpty || !messages.isEmpty }
 
-    init(_ body: GenerationBody, route: GenerationRoute, strictSampling: Bool) throws {
+    init(_ body: GenerationBody, route: GenerationRoute, strictSampling: Bool, defaultContextLength: Int) throws {
         try body.validate(for: route)
         self.route = route
         guard !body.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -42,7 +42,7 @@ struct GenerationInput: Sendable {
         includeUsage = body.streamOptions?.includeUsage == true
         keepAlive = route.isOpenAI ? .seconds(300) : body.keepAlive ?? .seconds(300)
         stops = (route.isOpenAI ? body.stop : body.options?.stop)?.values ?? []
-        numCtx = body.options?.numCtx ?? 4096
+        numCtx = body.options?.numCtx ?? defaultContextLength
         guard numCtx > 0, numCtx <= Int.max - 31 else {
             throw APIError.badRequest("Field 'num_ctx' must be a positive context size.", param: "num_ctx")
         }

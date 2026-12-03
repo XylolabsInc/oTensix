@@ -5,6 +5,8 @@ struct WorkerProcess {
         python: String,
         input: AsyncStream<[UInt8]>,
         inputContinuation: AsyncStream<[UInt8]>.Continuation,
+        kill: AsyncStream<Void>,
+        killContinuation: AsyncStream<Void>.Continuation,
         receive: @escaping @Sendable (IncomingFrame) async throws -> Void,
         stderr: @escaping @Sendable (String) async -> Void,
         issue: @escaping @Sendable (String) async -> Void,
@@ -34,9 +36,11 @@ struct WorkerProcess {
                             try decoder.finish()
                         } catch {
                             await issue(String(describing: error))
-                            try? execution.send(signal: .terminate)
                         }
+                        // A worker without stdout cannot finish the protocol.
+                        try? execution.send(signal: .kill)
                         inputContinuation.finish()
+                        killContinuation.finish()
                     }
                     group.addTask {
                         var lines = StderrLines()
@@ -61,7 +65,13 @@ struct WorkerProcess {
                             try await execution.standardInputWriter.finish()
                         } catch {
                             await issue("failed to write to worker: \(error)")
-                            try? execution.send(signal: .terminate)
+                            try? execution.send(signal: .kill)
+                        }
+                    }
+                    group.addTask {
+                        for await _ in kill {
+                            try? execution.send(signal: .kill)
+                            break
                         }
                     }
                     await group.waitForAll()
@@ -70,6 +80,7 @@ struct WorkerProcess {
             await exited(.success(String(describing: result.terminationStatus)))
         } catch {
             inputContinuation.finish()
+            killContinuation.finish()
             await exited(.failure(error))
         }
     }

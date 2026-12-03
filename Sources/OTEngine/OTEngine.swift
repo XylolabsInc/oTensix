@@ -1,6 +1,9 @@
 public protocol Engine: Sendable {
     func load(_ model: ModelRef, _ options: LoadOptions) async throws -> LoadInfo
-    /// Cancelling or terminating the consumer cancels an active generation.
+    /// Canceling or terminating the consumer stops the generation. Later `load`,
+    /// `unload`, and `generate` calls wait for it to stop; if that fails, they
+    /// fail without overlapping it. A second generation while the first consumer
+    /// is still active is an error.
     func generate(_ ids: [UInt32], _ params: GenerateParams) -> AsyncThrowingStream<TokenEvent, Error>
     func unload() async throws
 }

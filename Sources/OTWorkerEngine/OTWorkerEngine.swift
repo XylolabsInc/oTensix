@@ -18,17 +18,24 @@ public actor OTWorkerEngine: Engine {
         var receiver: ReplyReceiver
     }
 
+    private enum WorkerExit {
+        case waiting(Task<Void, Never>)
+        case timedOut
+    }
+
     private let python: String
     private let logger: Logger
     private let isolateProcessGroup: Bool
     private let startupTimeout: Duration
     private let shutdownTimeout: Duration
-    private let cancellationTimeout: Duration
+    private let cancellationTimeoutOverride: Duration?
     private let preparing = Mutex<[WorkerGeneration]>([])
 
     private var process: WorkerProcess?
+    private var exitingWorker: WorkerExit?
     private var outgoing: AsyncStream<[UInt8]>.Continuation? { process?.input }
     private var startupHello: WorkerHello?
+    private var loadedOnSimulator = false
     private var helloTimer: Task<Void, Never>?
     private var shutdownTimer: Task<Void, Never>?
     private var pending: Pending?
@@ -44,21 +51,31 @@ public actor OTWorkerEngine: Engine {
     /// Use `isolateProcessGroup` when the parent handles terminal interrupts itself.
     public init(
         logger: Logger = Logger(label: "otensix.worker"),
-        cancellationTimeout: Duration = .seconds(30),
+        cancellationTimeout: Duration? = nil,
         startupTimeout: Duration = .seconds(120),
         shutdownTimeout: Duration = .seconds(30),
         isolateProcessGroup: Bool = false
     ) {
-        precondition(startupTimeout > .zero && shutdownTimeout > .zero && cancellationTimeout > .zero)
-        self.python = ProcessInfo.processInfo.environment["OTENSIX_PYTHON"] ?? "python3"
+        precondition(startupTimeout > .zero && shutdownTimeout > .zero)
+        if let cancellationTimeout { precondition(cancellationTimeout > .zero) }
+        let environment = ProcessInfo.processInfo.environment
+        self.python = environment["OTENSIX_PYTHON"] ?? "python3"
         self.logger = logger
         self.isolateProcessGroup = isolateProcessGroup
         self.startupTimeout = startupTimeout
         self.shutdownTimeout = shutdownTimeout
-        self.cancellationTimeout = cancellationTimeout
+        self.cancellationTimeoutOverride = Self.timeout(from: environment["OTENSIX_CANCEL_TIMEOUT"])
+            ?? cancellationTimeout
+    }
+
+    private static func timeout(from value: String?) -> Duration? {
+        guard let value, let seconds = Double(value), seconds > 0, seconds < Double(Int64.max) else { return nil }
+        let timeout = Duration.seconds(seconds)
+        return timeout > .zero ? timeout : nil
     }
 
     deinit {
+        if case .waiting(let timer) = exitingWorker { timer.cancel() }
         process?.closeInput()
         process?.reapAfterEOF(within: shutdownTimeout)
     }
@@ -88,11 +105,11 @@ public actor OTWorkerEngine: Engine {
     public func load(_ model: ModelRef, _ options: LoadOptions) async throws -> LoadInfo {
         try await acquireTurn()
         defer { releaseTurn() }
-        if terminalError != nil {
-            while process != nil { try await waitForChange() }
+        if let terminalError {
+            try await waitForWorkerExit(after: terminalError)
             try Task.checkCancellation()
             guard !closing else { throw WorkerEngineError.closed }
-            terminalError = nil
+            self.terminalError = nil
         }
         _ = try await start()
         let reply = try await request(WorkerRequest(
@@ -100,6 +117,7 @@ public actor OTWorkerEngine: Engine {
             traceMB: options.traceMB, deviceID: options.deviceID, kernels: options.kernels
         ), expecting: .loaded)
         guard case .loaded(let info) = reply else { throw unexpectedReply(reply.type) }
+        loadedOnSimulator = info.device.simulator
         return info
     }
 
@@ -124,9 +142,20 @@ public actor OTWorkerEngine: Engine {
     public func unload() async throws {
         try await acquireTurn()
         defer { releaseTurn() }
-        if terminalError != nil { return }
+        if let terminalError {
+            try await waitForWorkerExit(after: terminalError)
+            return
+        }
         _ = try await start()
         _ = try await request(WorkerRequest(type: .unload), expecting: .unloaded)
+        loadedOnSimulator = false
+    }
+
+    private func waitForWorkerExit(after error: WorkerEngineError) async throws {
+        while let exitingWorker {
+            guard case .waiting = exitingWorker else { throw error }
+            try await waitForChange()
+        }
     }
 
     private func acquireTurn(forGeneration: Bool = false) async throws {
@@ -311,7 +340,9 @@ public actor OTWorkerEngine: Engine {
         active.cancelSent = true
         generation = active
         sendCancel(id: active.id)
-        cancellationTimer = watchdog(after: cancellationTimeout, error: .cancellationTimedOut(cancellationTimeout))
+        let timeout = cancellationTimeoutOverride ?? .seconds(loadedOnSimulator ? 7_200 : 30)
+        logger.debug("Waiting up to \(timeout) for worker cancellation.")
+        cancellationTimer = watchdog(after: timeout, error: .cancellationTimedOut(timeout))
     }
 
     private func sendCancel(id: String) {
@@ -389,6 +420,7 @@ public actor OTWorkerEngine: Engine {
     private func launch() throws {
         let hello = try FrameCodec.encode(WorkerRequest(type: .hello, proto: 1))
         startupHello = nil
+        loadedOnSimulator = false
         stderrLines.removeAll()
         issue = nil
         pending = Pending(expected: .hello, receiver: .startup)
@@ -441,6 +473,8 @@ public actor OTWorkerEngine: Engine {
 
     private func processExited(_ result: Result<String, any Error>) {
         process = nil
+        if case .waiting(let timer) = exitingWorker { timer.cancel() }
+        exitingWorker = nil
         if terminalError != nil {
             resumeWaiters()
             return
@@ -455,7 +489,6 @@ public actor OTWorkerEngine: Engine {
         guard terminalError == nil else { return }
         terminalError = error
         process?.closeInput()
-        process?.terminate(immediately: error.isCancellationTimeout)
         helloTimer?.cancel()
         helloTimer = nil
         shutdownTimer?.cancel()
@@ -473,5 +506,20 @@ public actor OTWorkerEngine: Engine {
         generation?.continuation.finish(throwing: error)
         generation = nil
         resumeWaiters(throwing: error)
+
+        if let process {
+            let timeout = shutdownTimeout
+            exitingWorker = .waiting(Task { [weak self] in
+                do { try await Task.sleep(for: timeout) } catch { return }
+                await self?.workerExitTimedOut()
+            })
+            process.terminate(immediately: error.isCancellationTimeout)
+        }
+    }
+
+    private func workerExitTimedOut() {
+        guard !Task.isCancelled, case .waiting = exitingWorker, let terminalError else { return }
+        exitingWorker = .timedOut
+        resumeWaiters(throwing: terminalError)
     }
 }

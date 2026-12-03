@@ -64,7 +64,8 @@ struct WorkerProcess: Sendable {
         let executable: Executable = python.contains("/") ? .path(.init(python)) : .name(python)
         var options = PlatformOptions()
         if isolateProcessGroup { options.processGroupID = 0 }
-        options.teardownSequence = [.gracefulShutDown(allowedDurationToNextStep: .seconds(5))]
+        let teardown: [TeardownStep] = [.gracefulShutDown(allowedDurationToNextStep: .seconds(5))]
+        options.teardownSequence = teardown
         do {
             let result = try await Subprocess.run(
                 executable,
@@ -125,7 +126,8 @@ struct WorkerProcess: Sendable {
                     }
                     group.addTask {
                         for await _ in kill {
-                            try? execution.send(signal: .kill)
+                            do { try execution.send(signal: .kill) }
+                            catch { await execution.teardown(using: teardown) }
                             break
                         }
                     }

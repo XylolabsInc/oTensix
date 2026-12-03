@@ -21,7 +21,7 @@ public enum WorkerEngineError: Error, Sendable, CustomStringConvertible {
         case .alreadyGenerating: "the worker is already generating"
         case .helloTimedOut(let timeout): "worker did not reply to hello within \(timeout)"
         case .shutdownTimedOut(let timeout): "worker did not exit within \(timeout) after exit or EOF"
-        case .cancellationTimedOut(let timeout): "worker did not finish cancellation within \(timeout); worker killed"
+        case .cancellationTimedOut(let timeout): "worker did not finish cancellation within \(timeout)"
         case .closed: "the worker is closed"
         case .launchFailed(let message): "could not run worker: \(message)"
         case .exited(let status, let stderr, let detail):

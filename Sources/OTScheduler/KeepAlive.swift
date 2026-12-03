@@ -14,6 +14,7 @@ public enum KeepAlive: Sendable, Equatable, ExpressibleByStringLiteral,
         let container = try decoder.singleValueContainer()
         if let value = try? container.decode(String.self) {
             self = .duration(value)
+            _ = try parse()
         } else {
             self = .seconds(try container.decode(Double.self))
         }
@@ -46,13 +47,13 @@ public enum KeepAlive: Sendable, Equatable, ExpressibleByStringLiteral,
     }
 
     private static func durationSeconds(_ value: String) -> Double? {
-        if let numeric = Double(value), !value.isEmpty { return numeric }
         var text = value[...]
         var sign = 1.0
         if text.first == "-" || text.first == "+" {
             if text.first == "-" { sign = -1 }
             text.removeFirst()
         }
+        if text == "0" { return 0 }
         guard !text.isEmpty else { return nil }
         var total = 0.0
         while !text.isEmpty {

@@ -107,7 +107,8 @@ public actor Scheduler {
             return AsyncThrowingStream { $0.finish(throwing: CancellationError()) }
         }
         let indices = states.indices
-        let index = indices.first(where: { states[$0].model == request.model.reference })
+        let model = request.model.reference
+        let index = indices.first(where: { states[$0].model == model || states[$0].requestedModel == model })
             ?? indices.first(where: { states[$0].idle })
             ?? indices.min(by: { states[$0].queued < states[$1].queued })!
         return await chips[index].enqueue(prepared)

@@ -12,6 +12,7 @@ private final class CancellationFlag: Sendable {
 actor Chip {
     struct RoutingState: Sendable {
         let model: ModelRef?
+        let requestedModel: ModelRef?
         let idle: Bool
         let queued: Int
     }
@@ -42,20 +43,23 @@ actor Chip {
 
     private struct Active {
         let id: UUID
+        var model: ModelRef?
         var canceled = false
         var generation: Task<Void, any Error>?
     }
+
+    private static let expiryBackoff: [Duration] = [.seconds(1), .seconds(5), .seconds(30), .seconds(60)]
 
     private let id: Int
     private let factory: Scheduler.EngineFactory
     private let clock = ContinuousClock()
     private var resident: Resident?
-    private var incompleteLoad: (model: ModelRef, engine: any Engine)?
+    private var failedLoad: (model: ModelRef, engine: any Engine)?
     private var queue: [Work] = []
     private var active: Active?
     private var timer: Task<Void, Never>?
     private var timerID: UUID?
-    private var expiryFailed = false
+    private var expiryRetry: (index: Int, deadline: ContinuousClock.Instant)?
 
     init(id: Int, factory: @escaping Scheduler.EngineFactory) {
         self.id = id
@@ -67,7 +71,8 @@ actor Chip {
     func routingState() -> RoutingState {
         RoutingState(
             model: resident?.model.reference,
-            idle: active == nil && queue.isEmpty,
+            requestedModel: active?.model,
+            idle: active == nil && queue.isEmpty && failedLoad == nil,
             queued: queue.reduce(0) { count, work in
                 if case .request = work { return count + 1 }
                 return count
@@ -129,15 +134,13 @@ actor Chip {
         while !queue.isEmpty {
             cancelTimer()
             let work = queue.removeFirst()
-            let workID: UUID
             switch work {
             case .request(let pending):
                 if pending.cancellation.isCanceled { continue }
-                workID = pending.id
+                active = Active(id: pending.id, model: pending.request.request.model.reference)
             case .unload:
-                workID = UUID()
+                active = Active(id: UUID())
             }
-            active = Active(id: workID)
             updatePositions()
             switch work {
             case .request(let pending):
@@ -191,7 +194,10 @@ actor Chip {
         if resident?.model.reference == pending.request.request.model.reference {
             setLifetime(pending.request.lifetime)
             if case .seconds(0) = pending.request.lifetime {
-                do { try await unloadResident() } catch { if failure == nil { failure = error } }
+                do { try await unloadResident() } catch {
+                    delayExpiry()
+                    if failure == nil { failure = error }
+                }
             } else if failure != nil {
                 try? await unloadResident()
             }
@@ -208,10 +214,7 @@ actor Chip {
     private func prepare(_ pending: Pending) async throws {
         let prepared = pending.request
         let request = prepared.request
-        if let incompleteLoad {
-            try await incompleteLoad.engine.unload()
-            self.incompleteLoad = nil
-        }
+        try await unloadFailedLoad()
         if let resident,
            resident.model.reference != request.model.reference || resident.maxSeq < prepared.maxSeq
             || resident.trace != request.trace || resident.traceMB != request.traceMB
@@ -225,11 +228,17 @@ actor Chip {
                 maxSeq: prepared.maxSeq, trace: request.trace, traceMB: request.traceMB,
                 deviceID: id, kernels: request.kernels
             )
-            incompleteLoad = (request.model.reference, engine)
             let started = clock.now
-            let info = try await engine.load(request.model.reference, options)
-            guard info.maxSeq >= prepared.maxSeq else {
-                throw SchedulerError.insufficientMaxSeq(requested: prepared.maxSeq, actual: info.maxSeq)
+            let info: LoadInfo
+            do {
+                info = try await engine.load(request.model.reference, options)
+                guard info.maxSeq >= prepared.maxSeq else {
+                    throw SchedulerError.insufficientMaxSeq(requested: prepared.maxSeq, actual: info.maxSeq)
+                }
+            } catch {
+                failedLoad = (request.model.reference, engine)
+                try? await unloadFailedLoad()
+                throw error
             }
             let elapsed = started.duration(to: clock.now).components
             let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
@@ -237,7 +246,6 @@ actor Chip {
                 engine: engine, model: request.model, maxSeq: info.maxSeq, trace: request.trace,
                 traceMB: request.traceMB, kernels: request.kernels
             )
-            incompleteLoad = nil
             setLifetime(prepared.lifetime)
             pending.continuation.yield(.loaded(info, seconds: seconds))
         } else {
@@ -251,9 +259,8 @@ actor Chip {
             if resident?.model.reference.name == model {
                 try await unloadResident()
             }
-            if let incompleteLoad, incompleteLoad.model.name == model {
-                try await incompleteLoad.engine.unload()
-                self.incompleteLoad = nil
+            if failedLoad?.model.name == model {
+                try await unloadFailedLoad()
             }
             continuation.resume()
         } catch {
@@ -263,24 +270,26 @@ actor Chip {
         startNext()
     }
 
-    private func unloadResident() async throws {
+    private func unloadFailedLoad() async throws {
+        guard let failedLoad else { return }
+        try await failedLoad.engine.unload()
+        self.failedLoad = nil
+    }
+
+    private func unloadResident(retryImmediately: Bool = true) async throws {
         guard let resident else { return }
         do {
             try await resident.engine.unload()
         } catch {
             // A timeout may have killed the worker while this unload was waiting.
-            if (try? await resident.engine.unload()) != nil {
-                self.resident = nil
-                expiryFailed = false
-            }
-            throw error
+            guard retryImmediately, (try? await resident.engine.unload()) != nil else { throw error }
         }
         self.resident = nil
-        expiryFailed = false
+        expiryRetry = nil
     }
 
     private func setLifetime(_ lifetime: Lifetime) {
-        expiryFailed = false
+        expiryRetry = nil
         switch lifetime {
         case .forever:
             resident?.expiresAt = nil
@@ -298,7 +307,7 @@ actor Chip {
     }
 
     private func scheduleExpiry() {
-        guard !expiryFailed, timer == nil, let deadline = resident?.deadline else { return }
+        guard timer == nil, let deadline = expiryRetry?.deadline ?? resident?.deadline else { return }
         let token = UUID()
         timerID = token
         let clock = self.clock
@@ -316,9 +325,14 @@ actor Chip {
         timerID = nil
         active = Active(id: UUID())
         Task {
-            do { try await unloadResident() } catch { expiryFailed = true }
+            do { try await unloadResident(retryImmediately: false) } catch { delayExpiry() }
             active = nil
             startNext()
         }
+    }
+
+    private func delayExpiry() {
+        let index = min((expiryRetry?.index ?? -1) + 1, Self.expiryBackoff.count - 1)
+        expiryRetry = (index, clock.now.advanced(by: Self.expiryBackoff[index]))
     }
 }

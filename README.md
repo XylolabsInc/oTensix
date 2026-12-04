@@ -52,10 +52,16 @@ otensix serve                                 # http://127.0.0.1:11435
 
 ## Models
 
-| Engine | Families | Chips |
-|---|---|---|
-| worker (default) | Qwen3, Qwen3.5, Gemma 4 | Wormhole, Blackhole (Qwen3.5: Blackhole only) |
-| native | Qwen3 | Wormhole, Blackhole |
+| Model | Short name | Engines | Chips |
+|---|---|---|---|
+| Qwen3-0.6B | `qwen3:0.6b` | worker | Wormhole, Blackhole |
+| Qwen3-1.7B | `qwen3:1.7b` | worker, native | Wormhole, Blackhole |
+| Qwen3-4B | `qwen3:4b` | worker, native | Wormhole, Blackhole |
+| Qwen3-8B | `qwen3:8b` | worker, native | Wormhole, Blackhole |
+| Qwen3.5-4B | `qwen3.5:4b` | worker | Blackhole |
+| Qwen3.5-9B | `qwen3.5:9b` | worker | Blackhole |
+| gemma-4-E2B | `gemma4:e2b` | worker | Wormhole, Blackhole |
+| gemma-4-E4B | `gemma4:e4b` | worker | Wormhole, Blackhole |
 
 Short names such as `qwen3:8b` and `gemma4:e4b` pull Xylolabs' BFP4 exports, and `qwen3:8b-bfp8` the BFP8 one
 ([all names](Sources/OTStore/DefaultAliases.swift)). `hf.co/<org>/<repo>:<variant>` pulls any export with a

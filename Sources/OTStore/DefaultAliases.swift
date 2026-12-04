@@ -2,6 +2,7 @@
 
 let defaultAliases: [String: ModelAlias] = {
     let exports: [(name: String, repo: String, bfp8: Bool)] = [
+        ("qwen3:0.6b", "Qwen3-0.6B", false),
         ("qwen3:1.7b", "Qwen3-1.7B", true),
         ("qwen3:4b", "Qwen3-4B", true),
         ("qwen3:8b", "Qwen3-8B", true),

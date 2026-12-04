@@ -11,6 +11,7 @@ let defaultAliases: [String: ModelAlias] = {
         ("qwen3-instruct:4b", "Qwen3-4B-Instruct-2507", true),
         ("qwen3-saferl:4b", "Qwen3-4B-SafeRL", true),
         ("qwen3-thinking:4b", "Qwen3-4B-Thinking-2507", true),
+        ("qwen3.5:0.8b", "Qwen3.5-0.8B", false),
         ("qwen3.5:2b", "Qwen3.5-2B", false),
         ("qwen3.5:4b", "Qwen3.5-4B", true),
         ("qwen3.5:9b", "Qwen3.5-9B", true),

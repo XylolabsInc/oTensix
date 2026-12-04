@@ -23,29 +23,35 @@ Linux x86_64 with Swift 6.4.3 and Python 3.12:
 git clone https://github.com/XylolabsInc/oTensix.git && cd oTensix
 swift build -c release && export PATH="$PWD/.build/release:$PATH"
 
-# Worker engine (default): tensix-runner with ttnn 0.81.1. Drop --ttsim bh on a machine with a card.
+# Worker engine (default): tensix-runner with ttnn 0.81.1.
+# On a machine with a card, drop --ttsim bh.
 git clone https://github.com/XylolabsInc/tensix-runner.git ~/tensix-runner
 (cd ~/tensix-runner && scripts/install.sh --ttsim bh)
 export OTENSIX_PYTHON=~/tensix-runner/.venv/bin/python
 
-# Native engine (Qwen3 only, no Python): needs tt-metal v0.81.1 built from source with clang 20 and libstdc++,
-# with its checkout in TT_METAL_SRC and its install prefix in TT_METAL_PREFIX.
-cmake -S shim -B shim/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-20 \
-  -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_LINKER_TYPE=LLD \
-  -DCMAKE_PREFIX_PATH="$TT_METAL_PREFIX" -DOTX_TT_METAL_SOURCE="$TT_METAL_SRC"
+# Native engine (Qwen3 only, no Python): needs tt-metal v0.81.1 built from
+# source with clang 20 and libstdc++. TT_METAL_SRC is its checkout and
+# TT_METAL_PREFIX its install prefix.
+cmake -S shim -B shim/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \
+  -DCMAKE_LINKER_TYPE=LLD -DCMAKE_PREFIX_PATH="$TT_METAL_PREFIX" \
+  -DOTX_TT_METAL_SOURCE="$TT_METAL_SRC"
 cmake --build shim/build
-export OTENSIX_TT_LIBRARY="$PWD/shim/build/libotensix_tt.so" TT_METAL_RUNTIME_ROOT="$TT_METAL_SRC"
+export OTENSIX_TT_LIBRARY="$PWD/shim/build/libotensix_tt.so"
+export TT_METAL_RUNTIME_ROOT="$TT_METAL_SRC"
 ```
 
 ## Quick start
 
 ```sh
-source ~/tensix-runner/scripts/ttsim.sh bh     # ttsim only
+source ~/tensix-runner/scripts/ttsim.sh bh    # ttsim only
 otensix pull qwen3:1.7b
-otensix run qwen3:1.7b "Why is the sky blue?" --max-new 4    # ttsim is slow, so keep answers short
+otensix run qwen3:1.7b "Why is the sky blue?" --max-new 4
 otensix run qwen3:1.7b "Why is the sky blue?" --max-new 4 --engine native
-otensix serve                                  # http://127.0.0.1:11435
+otensix serve                                 # http://127.0.0.1:11435
 ```
+
+ttsim is slow, so these runs stop after four tokens.
 
 ## Models
 
@@ -63,8 +69,10 @@ Short names such as `qwen3:8b` and `gemma4:e4b` pull Xylolabs' BFP4 exports, and
 `otensix serve` answers Ollama-style `/api` and OpenAI-style `/v1` requests. Decoding is greedy.
 
 ```sh
-curl http://127.0.0.1:11435/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"model": "qwen3:1.7b", "messages": [{"role": "user", "content": "Why is the sky blue?"}]}'
+curl http://127.0.0.1:11435/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model": "qwen3:1.7b",
+       "messages": [{"role": "user", "content": "Why is the sky blue?"}]}'
 ```
 
 ## License

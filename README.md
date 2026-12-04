@@ -64,6 +64,7 @@ otensix serve                                 # http://127.0.0.1:11435
 | Qwen3.5-9B | `qwen3.5:9b` | worker | Blackhole |
 | gemma-4-E2B | `gemma4:e2b` | worker | Wormhole, Blackhole |
 | gemma-4-E4B | `gemma4:e4b` | worker | Wormhole, Blackhole |
+| gemma-4-12B | `gemma4:12b` | worker | Wormhole, Blackhole |
 
 Short names such as `qwen3:8b` and `gemma4:e4b` pull Xylolabs' BFP4 exports, and `qwen3:8b-bfp8` the BFP8 one
 ([all names](Sources/OTStore/DefaultAliases.swift)). `hf.co/<org>/<repo>:<variant>` pulls any export with a

@@ -37,6 +37,8 @@ struct PromptTemplate: Sendable {
     let bosToken: String
     private let eosToken: String
 
+    var hasChatTemplate: Bool { source != nil }
+
     init(directory: URL) throws {
         let data = try Data(contentsOf: directory.appendingPathComponent("tokenizer_config.json"))
         let tokens = try JSONDecoder().decode(SpecialTokens.self, from: data)

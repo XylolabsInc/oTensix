@@ -50,8 +50,8 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/OTNativeEngine/TensorUpload.swift` | ours |  | 22 | 1 |  |
 | `Sources/OTPrompt/ChatTemplateSource.swift` | ours |  | 26 | 1 |  |
 | `Sources/OTPrompt/IncrementalDetokenizer.swift` | ours |  | 19 | 1 | behaves as tensix-runner's text stream (holds back incomplete UTF-8) |
-| `Sources/OTPrompt/OTPrompt.swift` | ours |  | 26 | 1 |  |
-| `Sources/OTPrompt/PromptTemplate.swift` | ours |  | 38 | 1 | behaves as tensix-runner's chat template and BOS rules |
+| `Sources/OTPrompt/OTPrompt.swift` | ours |  | 32 | 1 |  |
+| `Sources/OTPrompt/PromptTemplate.swift` | ours |  | 39 | 1 | behaves as tensix-runner's chat template and BOS rules |
 | `Sources/OTPrompt/StopConfiguration.swift` | ours |  | 22 | 1 | behaves as tensix-runner's stop-id rules |
 | `Sources/OTPrompt/ThinkSplitter.swift` | ours |  | 22 | 1 |  |
 | `Sources/OTScheduler/Chip.swift` | ours |  | 133 | 1 |  |
@@ -123,8 +123,10 @@ repository pins: the 24,536 text files git tracks in its source checkout at tag 
 and tensix-runner at `110f707` (50 text files).
 `README.md` and `Sources/OTStore/DefaultAliases.swift` were counted again on 2026-12-05 after each change to the
 Models table and the short names, the same way.
+`Sources/OTPrompt/OTPrompt.swift`, `Sources/OTPrompt/PromptTemplate.swift` and `Sources/otensix/Run.swift` were
+counted again on 2026-12-05 after the raw-prompt BOS fix, the same way.
 
-1. **Line comparison.** Of 4,880 lines compared, 136 are found in tt-metal's tree and 1 in
+1. **Line comparison.** Of 4,887 lines compared, 136 are found in tt-metal's tree and 1 in
    tensix-runner's. The lines found are SPDX license lines, `#include` lines of TT-NN and tt-metalium headers, calls
    of public APIs, fields of TT-NN's compute configuration and loop headers.
 2. **Tokens.** Each of the 90 `.swift`, `.c`, `.h`, `.cpp`, `.hpp`, module map and CMake files was

@@ -26,7 +26,7 @@ struct Run: AsyncParsableCommand {
     @Option(name: .customLong("max-new"), help: "Maximum number of new tokens.") var maxNew = 256
     @Option(name: .customLong("max-seq"), help: "KV cache length, a positive multiple of 32.") var maxSeq = 1024
     @Flag(help: "Enable the chat template's thinking mode.") var think = false
-    @Flag(help: "Use raw text and the template's BOS; in chat, join turns with newlines.") var raw = false
+    @Flag(help: "Use raw text and the model's BOS; in chat, join turns with newlines.") var raw = false
     @Flag(help: "Replay decode steps from a device trace.") var trace = false
     @Option(name: .customLong("trace-mb"), help: "Trace region size in MiB.") var traceMB = 64
     @Option(name: .customLong("device-id"), help: "Device index.") var deviceID = 0

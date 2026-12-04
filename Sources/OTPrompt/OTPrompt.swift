@@ -15,7 +15,8 @@ public struct OTPrompt: Sendable {
     private let tokenizer: any Tokenizer
     private let template: PromptTemplate
 
-    /// Prepend these IDs to a raw prompt to match the chat template's use of BOS.
+    /// Prepend these IDs to a raw prompt to match the chat template's use of BOS. Without a chat
+    /// template (a base model), the tokenizer's post-processor decides, as transformers' encode does.
     public let templateBOS: [UInt32]
     public let stopIDs: Set<UInt32>
 
@@ -27,15 +28,22 @@ public struct OTPrompt: Sendable {
         self.tokenizer = tokenizer
         self.template = template
         self.stopIDs = stopIDs
-        if !template.bosToken.isEmpty,
-            let id = tokenizer.convertTokenToId(template.bosToken),
-            let sample = try? template.render([["role": "user", "content": "x"]], thinking: false),
-            sample.text.utf8.starts(with: template.bosToken.utf8)
-        {
-            templateBOS = [UInt32(id)]
-        } else {
-            templateBOS = []
+        templateBOS = Self.rawPromptBOS(template: template, tokenizer: tokenizer)
+    }
+
+    private static func rawPromptBOS(template: PromptTemplate, tokenizer: any Tokenizer) -> [UInt32] {
+        guard !template.bosToken.isEmpty, let id = tokenizer.convertTokenToId(template.bosToken) else {
+            return []
         }
+        guard template.hasChatTemplate else {
+            let added = tokenizer.encode(text: "x", addSpecialTokens: true)
+            let plain = tokenizer.encode(text: "x", addSpecialTokens: false)
+            return added.first == id && plain.first != id ? [UInt32(id)] : []
+        }
+        guard let sample = try? template.render([["role": "user", "content": "x"]], thinking: false),
+            sample.text.utf8.starts(with: template.bosToken.utf8)
+        else { return [] }
+        return [UInt32(id)]
     }
 
     public func encode(_ text: String) throws -> [UInt32] {

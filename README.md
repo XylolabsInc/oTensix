@@ -12,8 +12,7 @@
 </p>
 
 oTensix pulls, runs and serves LLMs on Tenstorrent Tensix chips or the ttsim simulator, with Ollama-style and
-OpenAI-style HTTP APIs. It is developed from Tenstorrent's open stack only ([DEVELOPMENT.md](DEVELOPMENT.md),
-[ORIGINS.md](ORIGINS.md)).
+OpenAI-style HTTP APIs.
 
 ## Install
 
@@ -51,8 +50,6 @@ otensix run qwen3:1.7b "Why is the sky blue?" --max-new 4 --engine native
 otensix serve                                 # http://127.0.0.1:11435
 ```
 
-ttsim is slow, so these runs stop after four tokens.
-
 ## Models
 
 | Engine | Families | Chips |
@@ -62,7 +59,7 @@ ttsim is slow, so these runs stop after four tokens.
 
 Short names such as `qwen3:8b` and `gemma4:e4b` pull Xylolabs' BFP4 exports, and `qwen3:8b-bfp8` the BFP8 one
 ([all names](Sources/OTStore/DefaultAliases.swift)). `hf.co/<org>/<repo>:<variant>` pulls any export with a
-`quant4.json`. All runs so far are on ttsim v1.16.0.
+`quant4.json`.
 
 ## HTTP API
 
@@ -77,10 +74,7 @@ curl http://127.0.0.1:11435/v1/chat/completions \
 
 ## License
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](LICENSE). [ORIGINS.md](ORIGINS.md) lists each file's source.
 
-## Legal notice
-
-oTensix is an independent project. It is not affiliated with, endorsed by or sponsored by Tenstorrent Inc.
-Tenstorrent, Tensix, Wormhole, Blackhole, TT-Metalium and TT-NN are trademarks of Tenstorrent Inc., used here
-only to name the hardware and software oTensix works with.
+oTensix has no affiliation with Tenstorrent Inc., which owns the Tenstorrent, Tensix, Wormhole, Blackhole,
+TT-Metalium and TT-NN trademarks.

@@ -13,8 +13,8 @@ the public C++ API of TT-NN and tt-metalium (in `shim/`) and the public APIs of 
 
 ## Files
 
-One row per tracked file, except `LICENSE` (the text of the Apache License, Version 2.0), `NOTICE`, this file and
-`DEVELOPMENT.md`. "Lines compared" counts the lines of 30 or more characters (whitespace-normalized), every line
+One row per tracked file, except `LICENSE` (the text of the Apache License, Version 2.0), `NOTICE` and this file.
+"Lines compared" counts the lines of 30 or more characters (whitespace-normalized), every line
 counted, duplicates included; "Lines in tt-metal" counts those also found in the tt-metal tree described below.
 
 | File | Class | Source | Lines compared | Lines in tt-metal | Notes |

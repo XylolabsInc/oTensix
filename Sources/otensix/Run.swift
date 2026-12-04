@@ -3,6 +3,7 @@
 import ArgumentParser
 import Foundation
 import OTEngine
+import OTNativeEngine
 import OTPrompt
 import OTStore
 import OTWorkerEngine
@@ -15,8 +16,13 @@ import Darwin
 struct Run: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Run an installed model or chat with it.")
 
+    enum Backend: String, ExpressibleByArgument {
+        case worker, native
+    }
+
     @Argument(help: "An installed model name or alias.") var name: String
     @Argument(help: "A prompt; omit to chat or read from standard input.") var prompt: String?
+    @Option(help: "Inference engine.") var engine: Backend = .worker
     @Option(name: .customLong("max-new"), help: "Maximum number of new tokens.") var maxNew = 256
     @Option(name: .customLong("max-seq"), help: "KV cache length, a positive multiple of 32.") var maxSeq = 1024
     @Flag(help: "Enable the chat template's thinking mode.") var think = false
@@ -53,13 +59,31 @@ struct Run: AsyncParsableCommand {
         let interactive = prompt == nil && isatty(STDIN_FILENO) == 1
         let input = interactive ? nil : (prompt ?? String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self))
         let tokenizer = try await OTPrompt(exportDirectory: model.directory)
-        let log = try WorkerLog(home: store.home, verbose: verbose)
-        if let kernels, setenv("TENSIX_KERNELS", kernels, 1) != 0 {
-            throw RunError("could not set TENSIX_KERNELS")
+        let engine: any Engine
+        let log: WorkerLog?
+        let useKernels: Bool
+        let interrupts: RunInterrupts
+        switch self.engine {
+        case .worker:
+            let workerLog = try WorkerLog(home: store.home, verbose: verbose)
+            log = workerLog
+            if let kernels, setenv("TENSIX_KERNELS", kernels, 1) != 0 {
+                throw RunError("could not set TENSIX_KERNELS")
+            }
+            useKernels = kernels != nil || !(ProcessInfo.processInfo.environment["TENSIX_KERNELS"] ?? "").isEmpty
+            let worker = OTWorkerEngine(logger: workerLog.logger, isolateProcessGroup: true)
+            engine = worker
+            interrupts = RunInterrupts(
+                engine: worker, exitAfterGeneration: !interactive,
+                cancel: { await worker.cancel() }, kill: { worker.killProcessGroup() }
+            )
+        case .native:
+            log = nil
+            useKernels = kernels != nil
+            let native = NativeEngine()
+            engine = native
+            interrupts = RunInterrupts(engine: native, exitAfterGeneration: !interactive, cancel: { native.cancel() })
         }
-        let useKernels = kernels != nil || !(ProcessInfo.processInfo.environment["TENSIX_KERNELS"] ?? "").isEmpty
-        let engine = OTWorkerEngine(logger: log.logger, isolateProcessGroup: true)
-        let interrupts = RunInterrupts(engine: engine, exitAfterGeneration: !interactive)
         do {
             writeError("loading \(model.name)...\n")
             let loaded = try await engine.load(
@@ -82,7 +106,7 @@ struct Run: AsyncParsableCommand {
             if interrupts.isTerminating { await interrupts.park() }
             if error is ExitCode { throw error }
             writeError(oneLine(error) + "\n")
-            log.printTail()
+            log?.printTail()
             throw ExitCode.failure
         }
     }
@@ -140,7 +164,7 @@ struct Run: AsyncParsableCommand {
                 }
             }
             let interrupted = await interrupts.end()
-            guard let done else { throw RunError("worker ended generation without a result") }
+            guard let done else { throw RunError("engine ended generation without a result") }
             try output.finish()
             writeOutput("\n")
             if ids {

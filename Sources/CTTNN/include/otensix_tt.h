@@ -80,6 +80,11 @@ int32_t otx_silu(const otx_tensor* input, otx_tensor** out);
 int32_t otx_embedding(const otx_tensor* indices, const otx_tensor* weight, otx_layout layout, otx_tensor** out);
 int32_t otx_argmax(const otx_tensor* input, bool keepdim, otx_tensor** out);
 
+// Qwen3 decode uses interleaved L1 for the fused projection and head norms.
+int32_t otx_linear_l1(const otx_tensor* a, const otx_tensor* b, bool fp32_dest_acc_en, otx_tensor** out);
+int32_t otx_rms_norm_l1(const otx_tensor* input, float epsilon, const otx_tensor* weight, otx_tensor** out);
+int32_t otx_zeros_bf16(otx_dev* device, otx_shape4 shape, otx_tensor** out);
+
 // Qwen3 layout, attention and trace
 
 // Each successful tensor output transfers ownership of a handle, even for a view.

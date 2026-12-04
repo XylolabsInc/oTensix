@@ -6,7 +6,7 @@ project(otensix_tt LANGUAGES C CXX)
 
 find_package(TT-NN REQUIRED)
 
-add_library(otensix_tt SHARED otensix_tt.cpp tensor.cpp math.cpp layout.cpp attention.cpp trace.cpp)
+add_library(otensix_tt SHARED otensix_tt.cpp tensor.cpp math.cpp layout.cpp attention.cpp trace.cpp graph.cpp)
 target_compile_features(otensix_tt PRIVATE cxx_std_20)
 set_target_properties(otensix_tt PROPERTIES CXX_EXTENSIONS OFF)
 target_include_directories(otensix_tt PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/CTTNN/include")

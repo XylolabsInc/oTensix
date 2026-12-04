@@ -3,7 +3,6 @@
 import Dispatch
 import Foundation
 import OTEngine
-import OTWorkerEngine
 import Synchronization
 #if canImport(Glibc)
 import Glibc
@@ -12,7 +11,9 @@ import Darwin
 #endif
 
 final class RunInterrupts: @unchecked Sendable {
-    private let engine: OTWorkerEngine
+    private let engine: any Engine
+    private let cancelGeneration: @Sendable () async -> Void
+    private let killWorker: @Sendable () -> Void
     private let exitAfterGeneration: Bool
     private let source: DispatchSourceSignal
     private let lock = NSLock()
@@ -22,9 +23,14 @@ final class RunInterrupts: @unchecked Sendable {
     private var stoppingAfterInterrupt = false
     private var cancellation: Task<Void, Never>?
 
-    init(engine: OTWorkerEngine, exitAfterGeneration: Bool) {
+    init(
+        engine: any Engine, exitAfterGeneration: Bool,
+        cancel: @escaping @Sendable () async -> Void, kill: @escaping @Sendable () -> Void = {}
+    ) {
         self.engine = engine
         self.exitAfterGeneration = exitAfterGeneration
+        cancelGeneration = cancel
+        killWorker = kill
         signal(SIGINT, SIG_IGN)
         source = DispatchSource.makeSignalSource(signal: SIGINT, queue: DispatchQueue(label: "otensix.sigint"))
         source.setEventHandler { [weak self] in
@@ -71,7 +77,7 @@ final class RunInterrupts: @unchecked Sendable {
             if active {
                 if interrupted { return .kill }
                 interrupted = true
-                cancellation = Task { [engine] in await engine.cancel() }
+                cancellation = Task { [cancelGeneration] in await cancelGeneration() }
                 return .none
             }
             exiting.store(true, ordering: .relaxed)
@@ -87,7 +93,7 @@ final class RunInterrupts: @unchecked Sendable {
                 _exit(130)
             }
         case .kill:
-            engine.killProcessGroup()
+            killWorker()
             _exit(130)
         }
     }

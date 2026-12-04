@@ -25,7 +25,7 @@ let package = Package(
             name: "otensix",
             dependencies: [
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
-                "OTStore", "OTPrompt", "OTEngine", "OTWorkerEngine", "OTScheduler", "OTServer",
+                "OTStore", "OTPrompt", "OTEngine", "OTWorkerEngine", "OTNativeEngine", "OTScheduler", "OTServer",
             ]
         ),
         // Store, manifests, name resolution, Hugging Face client, SHA-256 and SHA-1.
@@ -57,7 +57,7 @@ let package = Package(
             ]
         ),
         // Path B (phase 2): the C shim's module map, and the native engine over it.
-        .target(name: "CTTNN", linkerSettings: [.linkedLibrary("otensix_tt")]),
+        .target(name: "CTTNN", linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux]))]),
         .target(name: "OTNativeEngine", dependencies: ["OTEngine", "CTTNN"]),
         // One actor per chip: FIFO queue, keep-alive timers, state for ps.
         .target(name: "OTScheduler", dependencies: ["OTEngine"]),

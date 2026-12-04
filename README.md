@@ -58,6 +58,7 @@ otensix serve                                 # http://127.0.0.1:11435
 | Qwen3-1.7B | `qwen3:1.7b` | worker, native | Wormhole, Blackhole |
 | Qwen3-4B | `qwen3:4b` | worker, native | Wormhole, Blackhole |
 | Qwen3-8B | `qwen3:8b` | worker, native | Wormhole, Blackhole |
+| Qwen3-14B | `qwen3:14b` | worker | Blackhole |
 | Qwen3.5-0.8B | `qwen3.5:0.8b` | worker | Blackhole |
 | Qwen3.5-2B | `qwen3.5:2b` | worker | Blackhole |
 | Qwen3.5-4B | `qwen3.5:4b` | worker | Blackhole |

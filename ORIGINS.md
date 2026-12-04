@@ -1,0 +1,138 @@
+# Origins
+
+## Classes
+
+- **ours**: written for this repository.
+- **adapted**: ported from a public repository under its declared license; the "Source" column names the file and
+  commit, and the file's header says the same.
+
+14 files are adapted, all from Xylolabs' own [tensix-runner](https://github.com/XylolabsInc/tensix-runner)
+(Apache-2.0): Swift ports of its export loader, weight packing, paged KV cache, RoPE tables, Qwen3 model code and
+greedy loop, and of its rule for choosing an export folder. No file follows or copies a tt-metal file. The code calls
+the public C++ API of TT-NN and tt-metalium (in `shim/`) and the public APIs of the Swift packages in `Package.swift`.
+
+## Files
+
+One row per tracked file, except `LICENSE` (the text of the Apache License, Version 2.0), `NOTICE`, this file and
+`DEVELOPMENT.md`. "Lines compared" counts the lines of 30 or more characters (whitespace-normalized), every line
+counted, duplicates included; "Lines in tt-metal" counts those also found in the tt-metal tree described below.
+
+| File | Class | Source | Lines compared | Lines in tt-metal | Notes |
+|---|---|---|---|---|---|
+| `.gitignore` | ours |  | 0 | 0 | ignore patterns |
+| `Package.resolved` | ours |  | 113 | 0 | dependency versions, written by SwiftPM |
+| `Package.swift` | ours |  | 34 | 1 | package manifest |
+| `README.md` | ours |  | 156 | 1 | documentation |
+| `Sources/CTTNN/include/module.modulemap` | ours |  | 1 | 1 | module map of the C library's header |
+| `Sources/CTTNN/include/otensix_tt.h` | ours |  | 94 | 1 | the C library's API |
+| `Sources/CTTNN/runtime.c` | ours |  | 86 | 1 | loads `libotensix_tt` with `dlopen` |
+| `Sources/OTEngine/OTEngine.swift` | ours |  | 33 | 1 |  |
+| `Sources/OTNativeEngine/Device.swift` | ours |  | 49 | 1 |  |
+| `Sources/OTNativeEngine/DeviceThread.swift` | ours |  | 21 | 1 |  |
+| `Sources/OTNativeEngine/Export.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/export.py` at `110f707`, Apache-2.0 | 60 | 1 |  |
+| `Sources/OTNativeEngine/ExportMetadata.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/export.py` at `110f707`, Apache-2.0 | 48 | 1 |  |
+| `Sources/OTNativeEngine/NativeEngine.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/generate.py` (the greedy loop) at `110f707`, Apache-2.0 | 83 | 1 |  |
+| `Sources/OTNativeEngine/NativeEngineError.swift` | ours |  | 11 | 1 |  |
+| `Sources/OTNativeEngine/Packing.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/weights.py`, `tensix_runner/models/qwen3.py` at `110f707`, Apache-2.0 | 34 | 1 |  |
+| `Sources/OTNativeEngine/PagedKV.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/kv.py` at `110f707`, Apache-2.0 | 21 | 1 |  |
+| `Sources/OTNativeEngine/Qwen3.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/models/qwen3.py`, `tensix_runner/ops.py` at `110f707`, Apache-2.0 | 43 | 1 |  |
+| `Sources/OTNativeEngine/Qwen3Config.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/models/qwen3.py` at `110f707`, Apache-2.0 | 41 | 1 |  |
+| `Sources/OTNativeEngine/Qwen3Layer.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/models/qwen3.py`, `tensix_runner/ops.py` at `110f707`, Apache-2.0 | 65 | 1 |  |
+| `Sources/OTNativeEngine/Qwen3Ops.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/ops.py`, `tensix_runner/models/qwen3.py` at `110f707`, Apache-2.0 | 23 | 1 |  |
+| `Sources/OTNativeEngine/Qwen3Weights.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/ops.py`, `tensix_runner/models/qwen3.py` at `110f707`, Apache-2.0 | 32 | 1 |  |
+| `Sources/OTNativeEngine/Rope.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/rope.py` at `110f707`, Apache-2.0 | 29 | 1 |  |
+| `Sources/OTNativeEngine/Safetensors.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/export.py` at `110f707`, Apache-2.0 | 65 | 1 |  |
+| `Sources/OTNativeEngine/SafetensorsMapping.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/export.py` at `110f707`, Apache-2.0 | 20 | 1 |  |
+| `Sources/OTNativeEngine/Tensor.swift` | ours |  | 17 | 1 |  |
+| `Sources/OTNativeEngine/TensorAttention.swift` | ours |  | 74 | 1 |  |
+| `Sources/OTNativeEngine/TensorLayout.swift` | ours |  | 86 | 1 |  |
+| `Sources/OTNativeEngine/TensorMath.swift` | ours |  | 53 | 1 |  |
+| `Sources/OTNativeEngine/TensorUpload.swift` | ours |  | 22 | 1 |  |
+| `Sources/OTPrompt/ChatTemplateSource.swift` | ours |  | 26 | 1 |  |
+| `Sources/OTPrompt/IncrementalDetokenizer.swift` | ours |  | 19 | 1 | behaves as tensix-runner's text stream (holds back incomplete UTF-8) |
+| `Sources/OTPrompt/OTPrompt.swift` | ours |  | 26 | 1 |  |
+| `Sources/OTPrompt/PromptTemplate.swift` | ours |  | 38 | 1 | behaves as tensix-runner's chat template and BOS rules |
+| `Sources/OTPrompt/StopConfiguration.swift` | ours |  | 22 | 1 | behaves as tensix-runner's stop-id rules |
+| `Sources/OTPrompt/ThinkSplitter.swift` | ours |  | 22 | 1 |  |
+| `Sources/OTScheduler/Chip.swift` | ours |  | 133 | 1 |  |
+| `Sources/OTScheduler/KeepAlive.swift` | ours |  | 32 | 1 |  |
+| `Sources/OTScheduler/OTScheduler.swift` | ours |  | 68 | 1 |  |
+| `Sources/OTServer/Generation.swift` | ours |  | 78 | 1 |  |
+| `Sources/OTServer/GenerationInput.swift` | ours |  | 39 | 1 |  |
+| `Sources/OTServer/HTTPResponse.swift` | ours |  | 62 | 1 |  |
+| `Sources/OTServer/Models.swift` | ours |  | 60 | 1 |  |
+| `Sources/OTServer/OTServer.swift` | ours |  | 31 | 1 |  |
+| `Sources/OTServer/OllamaGeneration.swift` | ours |  | 22 | 1 |  |
+| `Sources/OTServer/OpenAIGeneration.swift` | ours |  | 56 | 1 |  |
+| `Sources/OTServer/Pull.swift` | ours |  | 17 | 1 |  |
+| `Sources/OTServer/RequestBodies.swift` | ours |  | 101 | 1 |  |
+| `Sources/OTServer/RequestFields.swift` | ours |  | 71 | 1 |  |
+| `Sources/OTServer/ServerAddress.swift` | ours |  | 20 | 1 |  |
+| `Sources/OTServer/ServerContext.swift` | ours |  | 28 | 1 |  |
+| `Sources/OTServer/StopMatcher.swift` | ours |  | 13 | 1 |  |
+| `Sources/OTServer/StreamingResponse.swift` | ours |  | 36 | 1 |  |
+| `Sources/OTStore/BlobStore.swift` | ours |  | 80 | 1 |  |
+| `Sources/OTStore/DefaultAliases.swift` | ours |  | 29 | 1 |  |
+| `Sources/OTStore/ExportLayout.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/cli.py` (variant selection) at `eca497a`, Apache-2.0 | 42 | 1 |  |
+| `Sources/OTStore/HubClient.swift` | ours |  | 106 | 1 |  |
+| `Sources/OTStore/Manifest.swift` | ours |  | 21 | 1 |  |
+| `Sources/OTStore/ModelDetails.swift` | ours |  | 51 | 1 |  |
+| `Sources/OTStore/ModelName.swift` | ours |  | 37 | 1 |  |
+| `Sources/OTStore/OTStore.swift` | ours |  | 178 | 1 |  |
+| `Sources/OTStore/StoreFiles.swift` | ours |  | 74 | 1 |  |
+| `Sources/OTStore/StoreTransaction.swift` | ours |  | 111 | 1 |  |
+| `Sources/OTWorkerEngine/FrameCodec.swift` | ours |  | 74 | 1 |  |
+| `Sources/OTWorkerEngine/OTWorkerEngine.swift` | ours |  | 231 | 1 |  |
+| `Sources/OTWorkerEngine/WorkerEngineError.swift` | ours |  | 21 | 1 |  |
+| `Sources/OTWorkerEngine/WorkerGeneration.swift` | ours |  | 10 | 1 |  |
+| `Sources/OTWorkerEngine/WorkerMessages.swift` | ours |  | 45 | 1 |  |
+| `Sources/OTWorkerEngine/WorkerProcess.swift` | ours |  | 72 | 1 |  |
+| `Sources/OTWorkerEngine/WorkerProcessGroup.swift` | ours |  | 11 | 1 |  |
+| `Sources/otensix/List.swift` | ours |  | 9 | 1 |  |
+| `Sources/otensix/Otensix.swift` | ours |  | 11 | 1 |  |
+| `Sources/otensix/PS.swift` | ours |  | 26 | 1 |  |
+| `Sources/otensix/Pull.swift` | ours |  | 18 | 1 |  |
+| `Sources/otensix/Remove.swift` | ours |  | 6 | 1 |  |
+| `Sources/otensix/Run.swift` | ours |  | 82 | 1 |  |
+| `Sources/otensix/RunInterrupts.swift` | ours |  | 32 | 1 |  |
+| `Sources/otensix/RunOutput.swift` | ours |  | 41 | 1 |  |
+| `Sources/otensix/Serve.swift` | ours |  | 21 | 1 |  |
+| `Sources/otensix/ServeFakeEngine.swift` | ours |  | 52 | 1 | an engine without a device, for server checks |
+| `Sources/otensix/Show.swift` | ours |  | 15 | 1 |  |
+| `Sources/otensix/Stop.swift` | ours |  | 6 | 1 |  |
+| `Sources/otensix/Table.swift` | ours |  | 7 | 1 |  |
+| `Sources/otensix/WorkerLog.swift` | ours |  | 22 | 1 |  |
+| `assets/hero-dark.svg` | ours |  | 31 | 0 | banner, dark theme |
+| `assets/hero-light.svg` | ours |  | 31 | 0 | banner, light theme |
+| `docs/design.md` | ours |  | 149 | 0 | design and plan |
+| `shim/CMakeLists.txt` | ours |  | 15 | 2 | builds `libotensix_tt` against `TTNN::TTNN` |
+| `shim/attention.cpp` | ours |  | 106 | 6 |  |
+| `shim/check.c` | ours |  | 333 | 8 | self-check of the C library on a device or ttsim |
+| `shim/graph.cpp` | ours |  | 29 | 4 |  |
+| `shim/layout.cpp` | ours |  | 118 | 9 |  |
+| `shim/math.cpp` | ours |  | 59 | 8 |  |
+| `shim/otensix_tt.cpp` | ours |  | 33 | 4 |  |
+| `shim/otensix_tt_internal.hpp` | ours |  | 14 | 4 |  |
+| `shim/tensor.cpp` | ours |  | 83 | 10 |  |
+| `shim/trace.cpp` | ours |  | 19 | 1 |  |
+
+## Method
+
+All counts are from a run on 2026-12-04 over the files of this tree, against tt-metal v0.81.1 (the version this
+repository pins: the 24,536 text files git tracks in its source checkout at tag `v0.81.1`)
+and tensix-runner at `110f707` (50 text files).
+
+1. **Line comparison.** Of 4,995 lines compared, 137 are found in tt-metal's tree and 1 in
+   tensix-runner's. The lines found are SPDX license lines, `#include` lines of TT-NN and tt-metalium headers, calls
+   of public APIs, fields of TT-NN's compute configuration, loop headers and a Markdown table header.
+2. **Tokens.** Each of the 90 `.swift`, `.c`, `.h`, `.cpp`, `.hpp`, module map and CMake files was
+   compared with every Python, C, C++, CUDA, CMake, shell and Swift file of the same trees
+   (20,854 in tt-metal, 39 in tensix-runner) as a set of distinct
+   10-token sequences, comments dropped. At most 6.37 % of a file's distinct sequences occur in any one
+   tt-metal file (`shim/math.cpp`, closest to `tt-train/sources/ttml/core/ttnn_all_includes.hpp`, through `#include` lines and TT-NN names); 6 files
+   reach 2.5 % or more, all in `shim/`. Among the Swift files with 50 or more lines compared, the highest is
+   0.27 % (`Sources/OTNativeEngine/Qwen3Layer.swift`). No file shares a 10-token sequence with tensix-runner's
+   Python files (0.00 %); the adapted files name their sources in their headers.
+
+Apart from the files adapted from tensix-runner, no code of another project is included. The model weights are
+downloaded at run time from Hugging Face under the licenses their model cards declare.

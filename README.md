@@ -82,5 +82,5 @@ curl http://127.0.0.1:11435/v1/chat/completions \
 ## Legal notice
 
 oTensix is an independent project. It is not affiliated with, endorsed by or sponsored by Tenstorrent Inc.
-Tenstorrent, Tensix, Wormhole, Blackhole and TT-Metalium are trademarks of Tenstorrent Inc., used here only to
-name the hardware and software oTensix works with.
+Tenstorrent, Tensix, Wormhole, Blackhole, TT-Metalium and TT-NN are trademarks of Tenstorrent Inc., used here
+only to name the hardware and software oTensix works with.

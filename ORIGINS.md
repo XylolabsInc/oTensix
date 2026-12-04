@@ -22,7 +22,7 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `.gitignore` | ours |  | 0 | 0 | ignore patterns |
 | `Package.resolved` | ours |  | 113 | 0 | dependency versions, written by SwiftPM |
 | `Package.swift` | ours |  | 34 | 1 | package manifest |
-| `README.md` | ours |  | 41 | 0 | documentation |
+| `README.md` | ours |  | 38 | 0 | documentation |
 | `Sources/CTTNN/include/module.modulemap` | ours |  | 1 | 1 | module map of the C library's header |
 | `Sources/CTTNN/include/otensix_tt.h` | ours |  | 94 | 1 | the C library's API |
 | `Sources/CTTNN/runtime.c` | ours |  | 86 | 1 | loads `libotensix_tt` with `dlopen` |
@@ -104,7 +104,7 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/otensix/WorkerLog.swift` | ours |  | 22 | 1 |  |
 | `assets/hero-dark.svg` | ours |  | 30 | 0 | banner, dark theme |
 | `assets/hero-light.svg` | ours |  | 30 | 0 | banner, light theme |
-| `docs/design.md` | ours |  | 149 | 0 | design and plan |
+| `docs/design.md` | ours |  | 140 | 0 | design and plan |
 | `shim/CMakeLists.txt` | ours |  | 15 | 2 | builds `libotensix_tt` against `TTNN::TTNN` |
 | `shim/attention.cpp` | ours |  | 106 | 6 |  |
 | `shim/check.c` | ours |  | 333 | 8 | self-check of the C library on a device or ttsim |
@@ -122,7 +122,7 @@ All counts are from a run on 2026-12-04 over the files of this tree, against tt-
 repository pins: the 24,536 text files git tracks in its source checkout at tag `v0.81.1`)
 and tensix-runner at `110f707` (50 text files).
 
-1. **Line comparison.** Of 4,878 lines compared, 136 are found in tt-metal's tree and 1 in
+1. **Line comparison.** Of 4,866 lines compared, 136 are found in tt-metal's tree and 1 in
    tensix-runner's. The lines found are SPDX license lines, `#include` lines of TT-NN and tt-metalium headers, calls
    of public APIs, fields of TT-NN's compute configuration and loop headers.
 2. **Tokens.** Each of the 90 `.swift`, `.c`, `.h`, `.cpp`, `.hpp`, module map and CMake files was

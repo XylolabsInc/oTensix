@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Xylolabs
 public enum WorkerEngineError: Error, Sendable, CustomStringConvertible {
     case worker(kind: String, message: String)
     case protocolViolation(String)

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Xylolabs
 public protocol Engine: Sendable {
     /// Canceling a load can leave cleanup in progress. Later engine calls wait
     /// for the engine to reach a consistent state before using it again.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Xylolabs
 import OTEngine
 
 public struct ChatMessage: Sendable, Equatable, Codable {

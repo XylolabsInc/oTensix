@@ -6,6 +6,7 @@
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { ROWS = 32, INNER = 64, COLS = 96 };
@@ -40,6 +41,63 @@ static int free_tensors(otx_tensor* const* tensors, size_t count) {
             result = 1;
         }
     }
+    return result;
+}
+
+static int check_padded_tile(otx_dev* device, uint32_t side) {
+    const size_t size = (size_t)side * side;
+    const otx_shape4 shape = {1, 1, side, side};
+    const otx_dtype formats[] = {OTX_BF16, OTX_BFP8_B, OTX_BFP4_B, OTX_UINT32};
+    float* input = malloc(size * sizeof(*input));
+    float* output = malloc(size * sizeof(*output));
+    uint32_t* integers = malloc(size * sizeof(*integers));
+    uint32_t* integer_output = malloc(size * sizeof(*integer_output));
+    otx_tensor* tensor = NULL;
+    size_t count = 0;
+    int result = 1;
+    if (!input || !output || !integers || !integer_output) {
+        fprintf(stderr, "padded tile allocation failed\n");
+        goto cleanup;
+    }
+    for (size_t i = 0; i < size; ++i) {
+        input[i] = (float)((int)(i * 17 % 7) - 3);
+        integers[i] = (uint32_t)(i * 17 + 3);
+    }
+    for (size_t i = 0; i < sizeof(formats) / sizeof(formats[0]); ++i) {
+        const bool integer = formats[i] == OTX_UINT32;
+        CHECK(otx_from_host(device, integer ? (const void*)integers : input, size,
+                            integer ? OTX_UINT32 : OTX_FLOAT32, shape, formats[i], OTX_TILE, &tensor));
+        CHECK(otx_to_host(tensor, integer ? OTX_UINT32 : OTX_FLOAT32, NULL, 0, &count));
+        if (count != size) goto cleanup;
+        output[0] = 123;
+        integer_output[0] = 123;
+        if (otx_to_host(tensor, integer ? OTX_UINT32 : OTX_FLOAT32,
+                        integer ? (void*)integer_output : output, size - 1, &count) == 0 ||
+            output[0] != 123 || integer_output[0] != 123) {
+            fprintf(stderr, "undersized tiled readback was not rejected\n");
+            goto cleanup;
+        }
+        CHECK(otx_to_host(tensor, integer ? OTX_UINT32 : OTX_FLOAT32,
+                          integer ? (void*)integer_output : output, size, &count));
+        if (count != size) goto cleanup;
+        for (size_t j = 0; j < size; ++j) {
+            if (integer ? integer_output[j] != integers[j] : output[j] != input[j]) {
+                fprintf(stderr, "tiled %ux%u readback differs at %zu (format %d)\n", side, side, j, formats[i]);
+                goto cleanup;
+            }
+        }
+        CHECK(otx_free(tensor));
+        tensor = NULL;
+    }
+    printf("PASS tiled %ux%u exact-size readback and capacity (BF16, BFP8, BFP4, UINT32)\n", side, side);
+    result = 0;
+
+cleanup:
+    if (tensor && otx_free(tensor) != 0) result = 1;
+    free(integer_output);
+    free(integers);
+    free(output);
+    free(input);
     return result;
 }
 
@@ -516,7 +574,8 @@ int main(void) {
     printf("%s%s, grid %" PRIu32 "x%" PRIu32 ", %" PRIu32 " DRAM banks, %" PRIu32 " bytes unreserved L1 per core\n",
            info.arch, info.simulator ? " (simulator)" : "", info.grid_x, info.grid_y, info.dram_banks, info.l1_bytes);
 
-    result = check_linear_and_reductions(device) || check_embedding_and_elementwise(device) ||
+    result = check_padded_tile(device, 1) || check_padded_tile(device, 33) ||
+             check_linear_and_reductions(device) || check_embedding_and_elementwise(device) ||
              check_layout(device) || check_rope(device) || check_attention(device);
 
 cleanup:

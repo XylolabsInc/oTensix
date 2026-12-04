@@ -67,6 +67,8 @@ int32_t otx_from_host(
 // Pass NULL and zero capacity to query the element count without transferring data.
 int32_t otx_to_host(const otx_tensor* tensor, otx_dtype dtype, void* data, size_t capacity, size_t* count);
 int32_t otx_free(otx_tensor* tensor);
+// For teardown only: provide every remaining tensor. Once validated, all handles are consumed even if close fails.
+int32_t otx_force_close(otx_dev* device, otx_tensor* const* tensors, size_t count);
 
 // Math inputs stay owned by the caller. Pass NULL for optional bias or norm weight.
 int32_t otx_linear(

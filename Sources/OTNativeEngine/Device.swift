@@ -12,11 +12,20 @@ public struct DeviceInfo: Sendable {
     public let simulator: Bool
 }
 
+public struct DeviceCleanupError: Error, Sendable, CustomStringConvertible {
+    public let failures: [String]
+
+    public var description: String {
+        "Could not free \(failures.count) tensor(s): " + failures.joined(separator: "; ")
+    }
+}
+
 /// A device whose calls, including tensor destruction, run on its dedicated host thread.
 public final class Device: Sendable {
     private final class State: @unchecked Sendable {
         // Only the device thread reads or writes this handle.
         var handle: OpaquePointer?
+        var quarantine: [TensorHandle] = []
 
         init(_ handle: OpaquePointer) {
             self.handle = handle
@@ -41,13 +50,37 @@ public final class Device: Sendable {
     }
 
     deinit {
-        try? close()
+        do {
+            try close()
+        } catch {
+            _ = try? thread.call { [state] in
+                guard let handle = state.handle else { return }
+                let tensors = state.quarantine.map { Optional($0.pointer) }
+                _ = tensors.withUnsafeBufferPointer { buffer in
+                    otx_force_close(handle, buffer.baseAddress, buffer.count)
+                }
+                state.quarantine.removeAll()
+                state.handle = nil
+            }
+        }
     }
 
     /// Close explicitly to receive errors. Live tensors keep the device open.
     public func close() throws {
         try thread.call { [state] in
             if let handle = state.handle {
+                var remaining: [TensorHandle] = []
+                var failures: [String] = []
+                for (index, tensor) in state.quarantine.enumerated() {
+                    do {
+                        try checkStatus(otx_free(tensor.pointer))
+                    } catch {
+                        remaining.append(tensor)
+                        failures.append("tensor \(index + 1): \(error)")
+                    }
+                }
+                state.quarantine = remaining
+                if !failures.isEmpty { throw DeviceCleanupError(failures: failures) }
                 try checkStatus(otx_close(handle))
                 state.handle = nil
             }
@@ -88,8 +121,14 @@ public final class Device: Sendable {
     }
 
     func release(_ handle: TensorHandle) throws {
-        try call { _ in
-            try checkStatus(otx_free(handle.pointer))
+        try thread.call { [state] in
+            guard state.handle != nil else { throw NativeEngineError.closed }
+            do {
+                try checkStatus(otx_free(handle.pointer))
+            } catch {
+                state.quarantine.append(handle)
+                throw error
+            }
         }
     }
 }

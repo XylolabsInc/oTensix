@@ -229,7 +229,12 @@ actor Chip {
            resident.model.reference != request.model.reference || resident.maxSeq < prepared.maxSeq
             || resident.trace != request.trace || resident.traceMB != request.traceMB
             || resident.kernels != request.kernels {
-            try await unloadResident()
+            do {
+                try await unloadResident()
+            } catch {
+                await shutDownBrokenResident()
+                throw error
+            }
         }
         if active?.canceled == true || pending.cancellation.isCanceled { return }
         if resident == nil {
@@ -267,7 +272,12 @@ actor Chip {
     private func runUnload(_ model: String, _ continuation: CheckedContinuation<Void, any Error>) async {
         do {
             if resident?.model.reference.name == model {
-                try await unloadResident()
+                do {
+                    try await unloadResident()
+                } catch {
+                    await shutDownBrokenResident()
+                    throw error
+                }
             }
             if let failedLoad, failedLoad.model.name == model {
                 throw failedLoad.error

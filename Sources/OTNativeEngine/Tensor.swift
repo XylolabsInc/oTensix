@@ -26,8 +26,9 @@ public struct Tensor: ~Copyable, Sendable {
     }
 
     public consuming func free() throws {
-        try device.release(handle)
+        let handle = handle
         storage = nil
+        try device.release(handle)
     }
 
     public borrowing func toFloat32() throws -> [Float] {

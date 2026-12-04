@@ -44,7 +44,7 @@ extension Decoder {
 
     func nonGreedySamplingField() throws -> String? {
         let fields = try container(keyedBy: SamplingControl.self)
-        var nonGreedyField: String?
+        var controls: [(key: SamplingControl, active: Bool)] = []
         for key in fields.allKeys.sorted(by: { $0.rawValue < $1.rawValue }) where try !fields.decodeNil(forKey: key) {
             let nonGreedy: Bool
             switch key {
@@ -74,9 +74,18 @@ extension Decoder {
                 _ = try fields.integer(key, range: "an integer") { _ in true }
                 nonGreedy = false
             }
-            if nonGreedy && nonGreedyField == nil { nonGreedyField = key.rawValue }
+            controls.append((key, nonGreedy))
         }
-        return nonGreedyField
+        let repeatPenalty = controls.contains { $0.key == .repeatPenalty && $0.active }
+        let mirostat = controls.contains { $0.key == .mirostat && $0.active }
+        return controls.first { control in
+            guard control.active else { return false }
+            switch control.key {
+            case .repeatLastN: return repeatPenalty
+            case .mirostatEta, .mirostatTau: return mirostat
+            default: return true
+            }
+        }?.key.rawValue
     }
 }
 

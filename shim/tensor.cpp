@@ -11,6 +11,7 @@
 
 #include <tt-metalium/bfloat16.hpp>
 #include <tt-metalium/tensor/spec/tensor_spec.hpp>
+#include <ttnn/device.hpp>
 #include <ttnn/types.hpp>
 
 namespace metal = tt::tt_metal;
@@ -38,6 +39,13 @@ size_t element_count(const std::array<uint32_t, 4>& dims) {
         count *= dim;
     }
     return count;
+}
+
+template <typename T, typename U>
+void copy_logical(const std::vector<T>& values, U* data, size_t size, size_t capacity) {
+    otx::require(values.size() == size, "host output element count does not match the logical shape");
+    otx::require(values.size() <= capacity, "host output buffer is too small");
+    std::ranges::copy(values, data);
 }
 
 ttnn::Tensor upload(
@@ -105,12 +113,13 @@ int32_t otx_to_host(const otx_tensor* tensor, otx_dtype dtype, void* data, size_
         const auto size = value.logical_volume();
         if (data != nullptr) {
             otx::require(capacity >= size, "host output buffer is too small");
+            // to_vector decodes tiles and removes padding according to the tensor's logical shape.
             if (dtype == OTX_UINT32) {
-                std::ranges::copy(value.to_vector<uint32_t>(), static_cast<uint32_t*>(data));
+                copy_logical(value.to_vector<uint32_t>(), static_cast<uint32_t*>(data), size, capacity);
             } else if (value.dtype() == metal::DataType::BFLOAT16) {
-                std::ranges::copy(value.to_vector<bfloat16>(), static_cast<float*>(data));
+                copy_logical(value.to_vector<bfloat16>(), static_cast<float*>(data), size, capacity);
             } else {
-                std::ranges::copy(value.to_vector<float>(), static_cast<float*>(data));
+                copy_logical(value.to_vector<float>(), static_cast<float*>(data), size, capacity);
             }
         } else {
             otx::require(capacity == 0, "host output pointer is null");
@@ -125,5 +134,35 @@ int32_t otx_free(otx_tensor* tensor) {
         tensor->value.deallocate();
         --tensor->owner.live_tensors;
         delete tensor;
+    });
+}
+
+int32_t otx_force_close(otx_dev* device, otx_tensor* const* tensors, size_t count) {
+    return otx::call("otx_force_close", [&] {
+        otx::require(device != nullptr, "device handle is null");
+        otx::require(count == device->live_tensors, "all live tensors are required for forced close");
+        otx::require(tensors != nullptr || count == 0, "tensor array is null");
+        for (size_t i = 0; i < count; ++i) {
+            otx::require(tensors[i] != nullptr && &tensors[i]->owner == device, "tensor belongs to another device");
+            for (size_t j = 0; j < i; ++j) {
+                otx::require(tensors[i] != tensors[j], "duplicate tensor handle");
+            }
+        }
+
+        std::exception_ptr error;
+        try {
+            ttnn::close_device(*device->device);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        // Drop the device first so leftover tensor buffers cannot use its allocator.
+        device->device.reset();
+        for (size_t i = 0; i < count; ++i) {
+            delete tensors[i];
+        }
+        delete device;
+        if (error) {
+            std::rethrow_exception(error);
+        }
     });
 }

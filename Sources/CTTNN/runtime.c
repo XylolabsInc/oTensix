@@ -71,6 +71,7 @@ __attribute__((visibility("hidden"))) const char* otx_last_error(void) {
 
 FORWARD(open, (int32_t id, size_t l1, size_t trace, otx_dev** out), id, l1, trace, out)
 FORWARD(close, (otx_dev* device), device)
+FORWARD(force_close, (otx_dev* device, otx_tensor* const* tensors, size_t count), device, tensors, count)
 FORWARD(device_info, (const otx_dev* device, otx_device_properties* out), device, out)
 FORWARD(from_host,
     (otx_dev* device, const void* data, size_t count, otx_dtype host_dtype, otx_shape4 shape,

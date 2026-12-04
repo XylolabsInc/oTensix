@@ -22,7 +22,7 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `.gitignore` | ours |  | 0 | 0 | ignore patterns |
 | `Package.resolved` | ours |  | 113 | 0 | dependency versions, written by SwiftPM |
 | `Package.swift` | ours |  | 34 | 1 | package manifest |
-| `README.md` | ours |  | 156 | 1 | documentation |
+| `README.md` | ours |  | 32 | 0 | documentation |
 | `Sources/CTTNN/include/module.modulemap` | ours |  | 1 | 1 | module map of the C library's header |
 | `Sources/CTTNN/include/otensix_tt.h` | ours |  | 94 | 1 | the C library's API |
 | `Sources/CTTNN/runtime.c` | ours |  | 86 | 1 | loads `libotensix_tt` with `dlopen` |
@@ -122,9 +122,9 @@ All counts are from a run on 2026-12-04 over the files of this tree, against tt-
 repository pins: the 24,536 text files git tracks in its source checkout at tag `v0.81.1`)
 and tensix-runner at `110f707` (50 text files).
 
-1. **Line comparison.** Of 4,995 lines compared, 137 are found in tt-metal's tree and 1 in
+1. **Line comparison.** Of 4,871 lines compared, 136 are found in tt-metal's tree and 1 in
    tensix-runner's. The lines found are SPDX license lines, `#include` lines of TT-NN and tt-metalium headers, calls
-   of public APIs, fields of TT-NN's compute configuration, loop headers and a Markdown table header.
+   of public APIs, fields of TT-NN's compute configuration and loop headers.
 2. **Tokens.** Each of the 90 `.swift`, `.c`, `.h`, `.cpp`, `.hpp`, module map and CMake files was
    compared with every Python, C, C++, CUDA, CMake, shell and Swift file of the same trees
    (20,854 in tt-metal, 39 in tensix-runner) as a set of distinct

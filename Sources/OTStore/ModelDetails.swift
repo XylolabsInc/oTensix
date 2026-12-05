@@ -28,15 +28,19 @@ public struct ModelDetails: Sendable {
 
         let config = try read(Config.self, "config.json")
         modelType = config.modelType ?? config.textConfig?.modelType
-        let quantization = try read(Quantization.self, "quant4.json")
         var counts: [String: Int] = [:]
-        for layer in quantization.layers.values {
-            for matrix in layer.values {
-                counts[matrix.format, default: 0] += 1
+        if files.contains(where: { $0.path == "quant4.json" }) {
+            let quantization = try read(Quantization.self, "quant4.json")
+            for layer in quantization.layers.values {
+                for matrix in layer.values {
+                    if let format = matrix.format {
+                        counts[format, default: 0] += 1
+                    }
+                }
             }
-        }
-        if let head = quantization.head {
-            counts[head, default: 0] += 1
+            if let head = quantization.head {
+                counts[head, default: 0] += 1
+            }
         }
         formats = counts
         var selectedTemplate: String?
@@ -93,12 +97,14 @@ private struct Config: Decodable {
 
 private struct Quantization: Decodable {
     struct Matrix: Decodable {
-        let format: String
+        let format: String?
 
         enum CodingKeys: String, CodingKey { case format }
 
         init(from decoder: any Decoder) throws {
-            if let format = try? decoder.singleValueContainer().decode(String.self) {
+            if decoder.codingPath.last?.stringValue == "mlp.experts.routed_tokens" {
+                format = nil
+            } else if let format = try? decoder.singleValueContainer().decode(String.self) {
                 self.format = format
             } else {
                 format = try decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .format)

@@ -44,26 +44,33 @@ Set `OTENSIX_PYTHON` or `OTENSIX_WORKER_COMMAND` to override the configured work
 
 ```sh
 source ~/tensix-runner/scripts/ttsim.sh bh    # ttsim only
-otensix pull qwen3:1.7b
-otensix run qwen3:1.7b "Why is the sky blue?" --max-new 4
-otensix run qwen3:1.7b "Why is the sky blue?" --max-new 4 --engine native
+otensix pull qwen4:35b
+otensix run qwen4:35b "What is the capital of South Korea?" --max-new 32
 otensix serve                                 # http://127.0.0.1:11435
+
+# Native engine (Qwen3 only, no Python):
+otensix pull qwen3:1.7b
+otensix run qwen3:1.7b "Why is the sky blue?" --max-new 4 --engine native
 ```
 
 ## Models
 
 | Family | Short names | Chips |
 |---|---|---|
-| Qwen3 | `qwen3:0.6b` to `qwen3:32b` | Blackhole; Wormhole up to 14B |
-| Qwen3.5 | `qwen3.5:0.8b` to `qwen3.5:27b` | Blackhole |
-| Qwen3.6 | `qwen3.6:27b`, `qwen3.6:35b-a3b` | Blackhole |
+| Qwen4 | `qwen4:35b`, `qwen4:35b-a3b` | Blackhole |
 | Qwen3.8 | `qwen3.8:27b` | Blackhole |
+| Qwen3.6 | `qwen3.6:27b`, `qwen3.6:35b-a3b` | Blackhole |
+| Qwen3.5 | `qwen3.5:0.8b` to `qwen3.5:27b` | Blackhole |
+| Qwen3 | `qwen3:0.6b` to `qwen3:32b` | Blackhole; Wormhole up to 14B |
 | Gemma 4 | `gemma4:e2b` to `gemma4:31b` | Blackhole; Wormhole up to 12B |
+| MedGemma 2 | `medgemma2:e4b`, `medgemma2:26b` | Blackhole; Wormhole up to E4B |
+| Sico-GUI | `sico-gui:0.8b` to `sico-gui:9b` | Blackhole |
+| Granite 4.2 | `granite4.2:8b`, `granite4.2:30b` | Blackhole |
 | Llama 3.1 | `llama3.1:8b` | Wormhole, Blackhole |
 | Mistral | `mistral:7b` | Wormhole, Blackhole |
 | Qwen3-VL (text and image) | `qwen3-vl:4b`, `qwen3-vl:8b` | Blackhole |
 
-[MODELS.md](MODELS.md) lists all 70 models with their short names, chips and checks, and the
+[MODELS.md](MODELS.md) lists all 83 models with their short names, chips and checks, and the
 `--kernels` setting Qwen3.6-35B-A3B needs.
 
 ## HTTP API
@@ -73,8 +80,8 @@ otensix serve                                 # http://127.0.0.1:11435
 ```sh
 curl http://127.0.0.1:11435/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model": "qwen3:1.7b",
-       "messages": [{"role": "user", "content": "Why is the sky blue?"}]}'
+  -d '{"model": "qwen4:35b",
+       "messages": [{"role": "user", "content": "What is the capital of South Korea?"}]}'
 ```
 
 ## License

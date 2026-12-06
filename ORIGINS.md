@@ -20,10 +20,10 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | File | Class | Source | Lines compared | Lines in tt-metal | Notes |
 |---|---|---|---|---|---|
 | `.gitignore` | ours |  | 0 | 0 | ignore patterns |
-| `MODELS.md` | ours |  | 75 | 0 | the full list of models with short names, chips and checks |
+| `MODELS.md` | ours |  | 89 | 0 | the full list of models with short names, chips and checks |
 | `Package.resolved` | ours |  | 113 | 0 | dependency versions, written by SwiftPM |
 | `Package.swift` | ours |  | 34 | 1 | package manifest |
-| `README.md` | ours |  | 43 | 0 | documentation |
+| `README.md` | ours |  | 48 | 0 | documentation |
 | `Sources/CTTNN/include/module.modulemap` | ours |  | 1 | 1 | module map of the C library's header |
 | `Sources/CTTNN/include/otensix_tt.h` | ours |  | 94 | 1 | the C library's API |
 | `Sources/CTTNN/runtime.c` | ours |  | 86 | 1 | loads `libotensix_tt` with `dlopen` |
@@ -55,7 +55,7 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/OTPrompt/ImagePrompt.swift` | ours |  | 31 | 1 | image chat template parts and token validation |
 | `Sources/OTPrompt/IncrementalDetokenizer.swift` | ours |  | 19 | 1 | behaves as tensix-runner's text stream (holds back incomplete UTF-8) |
 | `Sources/OTPrompt/OTPrompt.swift` | ours |  | 32 | 1 |  |
-| `Sources/OTPrompt/PromptTemplate.swift` | ours |  | 39 | 1 | behaves as tensix-runner's chat template and BOS rules |
+| `Sources/OTPrompt/PromptTemplate.swift` | ours |  | 86 | 1 | behaves as tensix-runner's chat template and BOS rules |
 | `Sources/OTPrompt/StopConfiguration.swift` | ours |  | 22 | 1 | behaves as tensix-runner's stop-id rules |
 | `Sources/OTPrompt/ThinkSplitter.swift` | ours |  | 22 | 1 |  |
 | `Sources/OTScheduler/Chip.swift` | ours |  | 134 | 1 |  |
@@ -78,7 +78,7 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/OTServer/StopMatcher.swift` | ours |  | 13 | 1 |  |
 | `Sources/OTServer/StreamingResponse.swift` | ours |  | 36 | 1 |  |
 | `Sources/OTStore/BlobStore.swift` | ours |  | 80 | 1 |  |
-| `Sources/OTStore/DefaultAliases.swift` | ours |  | 79 | 1 |  |
+| `Sources/OTStore/DefaultAliases.swift` | ours |  | 93 | 1 |  |
 | `Sources/OTStore/ExportLayout.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/cli.py` (variant selection) at `eca497a` and `11b349c`, Apache-2.0 | 51 | 1 |  |
 | `Sources/OTStore/HubClient.swift` | ours |  | 106 | 1 |  |
 | `Sources/OTStore/Manifest.swift` | ours |  | 21 | 1 |  |
@@ -139,6 +139,9 @@ counted again on 2026-12-05 after the raw-prompt BOS fix, the same way.
 `README.md`, `Sources/OTStore/DefaultAliases.swift`, `Sources/OTStore/ExportLayout.swift` and
 `Sources/OTStore/ModelDetails.swift` were counted again on 2026-12-05 after the second Models table expansion
 and the changes for exports without a quantization manifest.
+`README.md`, `MODELS.md`, `Sources/OTPrompt/PromptTemplate.swift` and `Sources/OTStore/DefaultAliases.swift`
+were counted again on 2026-12-06 after adding Qwen4-35B-A3B and the latest model aliases and handling
+Jinja `for call in` loop variables in `PromptTemplate.swift`.
 
 1. **Line comparison.** Of 5,648 lines compared, 146 are found in tt-metal's tree and 1 in
    tensix-runner's. The lines found are SPDX license lines, `#include` lines of TT-NN and tt-metalium headers, calls

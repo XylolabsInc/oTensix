@@ -20,7 +20,7 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | File | Class | Source | Lines compared | Lines in tt-metal | Notes |
 |---|---|---|---|---|---|
 | `.gitignore` | ours |  | 0 | 0 | ignore patterns |
-| `MODELS.md` | ours |  | 90 | 0 | the full list of models with short names, chips and checks |
+| `MODELS.md` | ours |  | 93 | 0 | the full list of models with short names, chips and checks |
 | `Package.resolved` | ours |  | 113 | 0 | dependency versions, written by SwiftPM |
 | `Package.swift` | ours |  | 34 | 1 | package manifest |
 | `README.md` | ours |  | 49 | 0 | documentation |
@@ -81,7 +81,7 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/OTServer/StopMatcher.swift` | ours |  | 13 | 1 |  |
 | `Sources/OTServer/StreamingResponse.swift` | ours |  | 36 | 1 |  |
 | `Sources/OTStore/BlobStore.swift` | ours |  | 80 | 1 |  |
-| `Sources/OTStore/DefaultAliases.swift` | ours |  | 98 | 1 |  |
+| `Sources/OTStore/DefaultAliases.swift` | ours |  | 102 | 1 |  |
 | `Sources/OTStore/ExportLayout.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/cli.py` (variant selection) at `eca497a` and `11b349c`, Apache-2.0 | 51 | 1 |  |
 | `Sources/OTStore/HubClient.swift` | ours |  | 106 | 1 |  |
 | `Sources/OTStore/Manifest.swift` | ours |  | 25 | 1 |  |
@@ -149,7 +149,7 @@ and the changes for exports without a quantization manifest.
 were counted again on 2026-12-06 after adding Qwen4-35B-A3B and the latest model aliases and handling
 Jinja `for call in` loop variables in `PromptTemplate.swift`.
 
-1. **Line comparison.** Of 6,213 lines compared, 152 are found in tt-metal's tree and 1 in
+1. **Line comparison.** Of 6,220 lines compared, 152 are found in tt-metal's tree and 1 in
    tensix-runner's. The lines found are SPDX license lines, `#include` lines of TT-NN and tt-metalium headers, calls
    of public APIs, fields of TT-NN's compute configuration and loop headers.
 2. **Tokens.** Each of the 90 `.swift`, `.c`, `.h`, `.cpp`, `.hpp`, module map and CMake files was

@@ -20,9 +20,10 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | File | Class | Source | Lines compared | Lines in tt-metal | Notes |
 |---|---|---|---|---|---|
 | `.gitignore` | ours |  | 0 | 0 | ignore patterns |
+| `MODELS.md` | ours |  | 75 | 0 | the full list of models with short names, chips and checks |
 | `Package.resolved` | ours |  | 113 | 0 | dependency versions, written by SwiftPM |
 | `Package.swift` | ours |  | 34 | 1 | package manifest |
-| `README.md` | ours |  | 109 | 0 | documentation |
+| `README.md` | ours |  | 45 | 0 | documentation |
 | `Sources/CTTNN/include/module.modulemap` | ours |  | 1 | 1 | module map of the C library's header |
 | `Sources/CTTNN/include/otensix_tt.h` | ours |  | 94 | 1 | the C library's API |
 | `Sources/CTTNN/runtime.c` | ours |  | 86 | 1 | loads `libotensix_tt` with `dlopen` |
@@ -134,7 +135,7 @@ counted again on 2026-12-05 after the raw-prompt BOS fix, the same way.
 `Sources/OTStore/ModelDetails.swift` were counted again on 2026-12-05 after the second Models table expansion
 and the changes for exports without a quantization manifest.
 
-1. **Line comparison.** Of 5,187 lines compared, 140 are found in tt-metal's tree and 1 in
+1. **Line comparison.** Of 5,198 lines compared, 140 are found in tt-metal's tree and 1 in
    tensix-runner's. The lines found are SPDX license lines, `#include` lines of TT-NN and tt-metalium headers, calls
    of public APIs, fields of TT-NN's compute configuration and loop headers.
 2. **Tokens.** Each of the 90 `.swift`, `.c`, `.h`, `.cpp`, `.hpp`, module map and CMake files was

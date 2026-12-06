@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import ArgumentParser
 import Foundation
+import Logging
 import OTScheduler
 import OTServer
+import OTStore
 import OTWorkerEngine
 
 struct Serve: AsyncParsableCommand {
@@ -36,13 +38,24 @@ struct Serve: AsyncParsableCommand {
             throw ValidationError("Context length must be at least 32 and small enough to round up.")
         }
         let roundedContext = ((configuredContext + 31) / 32) * 32
+        let store = ModelStore()
+        let workerConfiguration: WorkerConfiguration?
+        if fakeEngine {
+            workerConfiguration = nil
+        } else {
+            let configuration = try WorkerConfiguration.resolve(home: store.home)
+            let check = try await WorkerCheck.run(configuration: configuration)
+            let logger = Logger(label: "otensix.serve")
+            logger.info("\(check.logMessage)")
+            workerConfiguration = configuration
+        }
         let fake = fakeEngine
         let scheduler = try Scheduler(deviceIDs: deviceIDs.isEmpty ? [0] : deviceIDs) { _, _ in
             if fake { return ServeFakeEngine() }
-            return OTWorkerEngine()
+            return OTWorkerEngine(configuration: workerConfiguration)
         }
         try await Server(
-            scheduler: scheduler, strictSampling: strictSampling, contextLength: roundedContext
+            store: store, scheduler: scheduler, strictSampling: strictSampling, contextLength: roundedContext
         ).run(on: address)
     }
 }

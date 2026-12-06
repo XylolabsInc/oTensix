@@ -57,6 +57,7 @@ public final class NativeEngine: Engine {
 
                         try checkCancellation()
                         guard !slot.closed else { throw ExportError("native engine is shut down") }
+                        try OtensixConfigFile.checkNativeHostPolicy()
                         guard let deviceID = Int32(exactly: options.deviceID), deviceID >= 0 else {
                             throw ExportError("native device ID must be a nonnegative 32-bit integer")
                         }

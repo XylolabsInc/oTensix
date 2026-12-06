@@ -26,7 +26,7 @@ public actor OTWorkerEngine: Engine {
         case timedOut
     }
 
-    private let python: String
+    private let configuration: WorkerConfiguration?
     private let logger: Logger
     private let isolateProcessGroup: Bool
     private let startupTimeout: Duration
@@ -54,6 +54,7 @@ public actor OTWorkerEngine: Engine {
 
     /// Use `isolateProcessGroup` when the parent handles terminal interrupts itself.
     public init(
+        configuration: WorkerConfiguration? = nil,
         logger: Logger = Logger(label: "otensix.worker"),
         cancellationTimeout: Duration? = nil,
         startupTimeout: Duration = .seconds(120),
@@ -63,7 +64,7 @@ public actor OTWorkerEngine: Engine {
         precondition(startupTimeout > .zero && shutdownTimeout > .zero)
         if let cancellationTimeout { precondition(cancellationTimeout > .zero) }
         let environment = ProcessInfo.processInfo.environment
-        self.python = environment["OTENSIX_PYTHON"] ?? "python3"
+        self.configuration = configuration
         self.logger = logger
         self.isolateProcessGroup = isolateProcessGroup
         self.startupTimeout = startupTimeout
@@ -444,6 +445,7 @@ public actor OTWorkerEngine: Engine {
     }
 
     private func launch() throws {
+        let target = try (configuration ?? WorkerConfiguration.resolve()).target
         let hello = try FrameCodec.encode(WorkerRequest(type: .hello, proto: 1))
         startupHello = nil
         loadedOnSimulator = false
@@ -451,7 +453,7 @@ public actor OTWorkerEngine: Engine {
         issue = nil
         pending = Pending(expected: .hello, receiver: .startup)
         if isolateProcessGroup && !processGroup.beginLaunch() { throw WorkerEngineError.closed }
-        process = WorkerProcess(python: python, isolateProcessGroup: isolateProcessGroup, processGroup: processGroup) {
+        process = WorkerProcess(target: target, isolateProcessGroup: isolateProcessGroup, processGroup: processGroup) {
             [weak self] event in
             await self?.receive(event)
         }

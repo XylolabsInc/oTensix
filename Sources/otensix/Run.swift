@@ -51,6 +51,20 @@ struct Run: AsyncParsableCommand {
 
     func run() async throws {
         let store = ModelStore()
+        let workerConfiguration: WorkerConfiguration?
+        switch self.engine {
+        case .worker:
+            if let kernels, setenv("TENSIX_KERNELS", kernels, 1) != 0 {
+                throw RunError("could not set TENSIX_KERNELS")
+            }
+            let configuration = try WorkerConfiguration.resolve(home: store.home)
+            _ = try await WorkerCheck.run(configuration: configuration)
+            workerConfiguration = configuration
+        case .native:
+            try OtensixConfigFile.checkNativeHostPolicy(home: store.home)
+            workerConfiguration = nil
+        }
+
         let model: StoredModel
         do {
             model = try await store.model(name)
@@ -73,11 +87,10 @@ struct Run: AsyncParsableCommand {
         case .worker:
             let workerLog = try WorkerLog(home: store.home, verbose: verbose)
             log = workerLog
-            if let kernels, setenv("TENSIX_KERNELS", kernels, 1) != 0 {
-                throw RunError("could not set TENSIX_KERNELS")
-            }
             useKernels = kernels != nil || !(ProcessInfo.processInfo.environment["TENSIX_KERNELS"] ?? "").isEmpty
-            let worker = OTWorkerEngine(logger: workerLog.logger, isolateProcessGroup: true)
+            let worker = OTWorkerEngine(
+                configuration: workerConfiguration, logger: workerLog.logger, isolateProcessGroup: true
+            )
             engine = worker
             interrupts = RunInterrupts(
                 engine: worker, exitAfterGeneration: !interactive,

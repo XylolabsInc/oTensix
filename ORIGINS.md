@@ -23,17 +23,18 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `MODELS.md` | ours |  | 75 | 0 | the full list of models with short names, chips and checks |
 | `Package.resolved` | ours |  | 113 | 0 | dependency versions, written by SwiftPM |
 | `Package.swift` | ours |  | 34 | 1 | package manifest |
-| `README.md` | ours |  | 45 | 0 | documentation |
+| `README.md` | ours |  | 43 | 0 | documentation |
 | `Sources/CTTNN/include/module.modulemap` | ours |  | 1 | 1 | module map of the C library's header |
 | `Sources/CTTNN/include/otensix_tt.h` | ours |  | 94 | 1 | the C library's API |
 | `Sources/CTTNN/runtime.c` | ours |  | 86 | 1 | loads `libotensix_tt` with `dlopen` |
+| `Sources/OTEngine/HostConfiguration.swift` | ours |  | 158 | 1 | config.json reading and writing and the host's worker-command rule |
 | `Sources/OTEngine/ImageFeatureUnavailable.swift` | ours |  | 7 | 1 | worker image feature error |
 | `Sources/OTEngine/OTEngine.swift` | ours |  | 35 | 1 |  |
 | `Sources/OTNativeEngine/Device.swift` | ours |  | 49 | 1 |  |
 | `Sources/OTNativeEngine/DeviceThread.swift` | ours |  | 21 | 1 |  |
 | `Sources/OTNativeEngine/Export.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/export.py` at `110f707`, Apache-2.0 | 62 | 1 |  |
 | `Sources/OTNativeEngine/ExportMetadata.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/export.py` at `110f707`, Apache-2.0 | 50 | 1 |  |
-| `Sources/OTNativeEngine/NativeEngine.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/generate.py` (the greedy loop) at `110f707`, Apache-2.0 | 89 | 1 |  |
+| `Sources/OTNativeEngine/NativeEngine.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/generate.py` (the greedy loop) at `110f707`, Apache-2.0 | 90 | 1 |  |
 | `Sources/OTNativeEngine/NativeEngineError.swift` | ours |  | 11 | 1 |  |
 | `Sources/OTNativeEngine/Packing.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/weights.py`, `tensix_runner/models/qwen3.py` at `110f707`, Apache-2.0 | 34 | 1 |  |
 | `Sources/OTNativeEngine/PagedKV.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/kv.py` at `110f707`, Apache-2.0 | 21 | 1 |  |
@@ -86,23 +87,27 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/OTStore/OTStore.swift` | ours |  | 178 | 1 |  |
 | `Sources/OTStore/StoreFiles.swift` | ours |  | 74 | 1 |  |
 | `Sources/OTStore/StoreTransaction.swift` | ours |  | 111 | 1 |  |
+| `Sources/OTWorkerEngine/CommandRunner.swift` | ours |  | 88 | 1 | child process runner with a time limit and an output tail |
 | `Sources/OTWorkerEngine/FrameCodec.swift` | ours |  | 74 | 1 |  |
-| `Sources/OTWorkerEngine/OTWorkerEngine.swift` | ours |  | 233 | 1 |  |
+| `Sources/OTWorkerEngine/OTWorkerEngine.swift` | ours |  | 236 | 2 |  |
+| `Sources/OTWorkerEngine/WorkerCheck.swift` | ours |  | 56 | 1 | the worker start-up check |
+| `Sources/OTWorkerEngine/WorkerConfiguration.swift` | ours |  | 64 | 1 | worker Python and worker command resolution |
 | `Sources/OTWorkerEngine/WorkerEngineError.swift` | ours |  | 21 | 1 |  |
 | `Sources/OTWorkerEngine/WorkerGeneration.swift` | ours |  | 10 | 1 |  |
 | `Sources/OTWorkerEngine/WorkerMessages.swift` | ours |  | 48 | 1 |  |
-| `Sources/OTWorkerEngine/WorkerProcess.swift` | ours |  | 72 | 1 |  |
+| `Sources/OTWorkerEngine/WorkerProcess.swift` | ours |  | 73 | 1 |  |
 | `Sources/OTWorkerEngine/WorkerProcessGroup.swift` | ours |  | 11 | 1 |  |
 | `Sources/otensix/List.swift` | ours |  | 9 | 1 |  |
 | `Sources/otensix/Otensix.swift` | ours |  | 11 | 1 |  |
 | `Sources/otensix/PS.swift` | ours |  | 26 | 1 |  |
 | `Sources/otensix/Pull.swift` | ours |  | 18 | 1 |  |
 | `Sources/otensix/Remove.swift` | ours |  | 6 | 1 |  |
-| `Sources/otensix/Run.swift` | ours |  | 107 | 1 |  |
+| `Sources/otensix/Run.swift` | ours |  | 112 | 1 |  |
 | `Sources/otensix/RunInterrupts.swift` | ours |  | 32 | 1 |  |
 | `Sources/otensix/RunOutput.swift` | ours |  | 41 | 1 |  |
-| `Sources/otensix/Serve.swift` | ours |  | 21 | 1 |  |
+| `Sources/otensix/Serve.swift` | ours |  | 28 | 1 |  |
 | `Sources/otensix/ServeFakeEngine.swift` | ours |  | 56 | 1 | an engine without a device, for server checks |
+| `Sources/otensix/Setup.swift` | ours |  | 69 | 1 | otensix setup: installs the pinned tensix-runner and saves its Python |
 | `Sources/otensix/Show.swift` | ours |  | 15 | 1 |  |
 | `Sources/otensix/Stop.swift` | ours |  | 6 | 1 |  |
 | `Sources/otensix/Table.swift` | ours |  | 7 | 1 |  |
@@ -135,7 +140,7 @@ counted again on 2026-12-05 after the raw-prompt BOS fix, the same way.
 `Sources/OTStore/ModelDetails.swift` were counted again on 2026-12-05 after the second Models table expansion
 and the changes for exports without a quantization manifest.
 
-1. **Line comparison.** Of 5,198 lines compared, 140 are found in tt-metal's tree and 1 in
+1. **Line comparison.** Of 5,648 lines compared, 146 are found in tt-metal's tree and 1 in
    tensix-runner's. The lines found are SPDX license lines, `#include` lines of TT-NN and tt-metalium headers, calls
    of public APIs, fields of TT-NN's compute configuration and loop headers.
 2. **Tokens.** Each of the 90 `.swift`, `.c`, `.h`, `.cpp`, `.hpp`, module map and CMake files was

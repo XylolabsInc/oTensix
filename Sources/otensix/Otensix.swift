@@ -7,7 +7,7 @@ struct Otensix: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "otensix",
         abstract: "Manage Tensix model exports.",
-        subcommands: [Pull.self, List.self, Show.self, Remove.self, Run.self, Serve.self, PS.self, Stop.self]
+        subcommands: [Setup.self, Pull.self, List.self, Show.self, Remove.self, Run.self, Serve.self, PS.self, Stop.self]
     )
 
     static func main() async {

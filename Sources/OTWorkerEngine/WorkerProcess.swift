@@ -21,7 +21,7 @@ struct WorkerProcess: Sendable {
     private let kill: AsyncStream<Void>.Continuation
 
     init(
-        python: String, isolateProcessGroup: Bool, processGroup: WorkerProcessGroup,
+        target: WorkerTarget, isolateProcessGroup: Bool, processGroup: WorkerProcessGroup,
         event: @escaping @Sendable (Event) async -> Void
     ) {
         let (input, inputContinuation) = AsyncStream<[UInt8]>.makeStream()
@@ -30,7 +30,7 @@ struct WorkerProcess: Sendable {
         self.kill = killContinuation
         task = Task.detached {
             await Self.run(
-                python: python, isolateProcessGroup: isolateProcessGroup, input: input,
+                target: target, isolateProcessGroup: isolateProcessGroup, input: input,
                 kill: kill, killContinuation: killContinuation, processGroup: processGroup, event: event
             )
         }
@@ -63,7 +63,7 @@ struct WorkerProcess: Sendable {
     }
 
     private static func run(
-        python: String,
+        target: WorkerTarget,
         isolateProcessGroup: Bool,
         input: AsyncStream<[UInt8]>,
         kill: AsyncStream<Void>,
@@ -72,7 +72,8 @@ struct WorkerProcess: Sendable {
         event: @escaping @Sendable (Event) async -> Void
     ) async {
         defer { killContinuation.finish() }
-        let executable: Executable = python.contains("/") ? .path(.init(python)) : .name(python)
+        let launchExecutable = target.launchExecutable
+        let executable: Executable = launchExecutable.contains("/") ? .path(.init(launchExecutable)) : .name(launchExecutable)
         var options = PlatformOptions()
         if isolateProcessGroup { options.processGroupID = 0 }
         let teardown: [TeardownStep] = [.gracefulShutDown(allowedDurationToNextStep: .seconds(5))]
@@ -81,7 +82,7 @@ struct WorkerProcess: Sendable {
         do {
             let result = try await Subprocess.run(
                 executable,
-                arguments: ["-m", "tensix_runner.serve_worker"],
+                arguments: Arguments(target.launchArguments),
                 environment: .inherit,
                 platformOptions: options,
                 input: .inputWriter,

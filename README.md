@@ -24,9 +24,7 @@ swift build -c release && export PATH="$PWD/.build/release:$PATH"
 
 # Worker engine (default): tensix-runner with ttnn 0.81.1.
 # On a machine with a card, drop --ttsim bh.
-git clone https://github.com/XylolabsInc/tensix-runner.git ~/tensix-runner
-(cd ~/tensix-runner && scripts/install.sh --ttsim bh)
-export OTENSIX_PYTHON=~/tensix-runner/.venv/bin/python
+otensix setup --ttsim bh
 
 # Native engine (Qwen3 only, no Python): needs tt-metal v0.81.1 built from
 # source with clang 20 and libstdc++. TT_METAL_SRC is its checkout and
@@ -39,6 +37,8 @@ cmake --build shim/build
 export OTENSIX_TT_LIBRARY="$PWD/shim/build/libotensix_tt.so"
 export TT_METAL_RUNTIME_ROOT="$TT_METAL_SRC"
 ```
+
+Set `OTENSIX_PYTHON` or `OTENSIX_WORKER_COMMAND` to override the configured worker Python or worker command.
 
 ## Quick start
 

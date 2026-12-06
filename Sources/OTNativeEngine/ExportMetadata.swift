@@ -8,6 +8,7 @@ import Foundation
 struct ExportConfiguration {
     let modelType: String?
     let isQwen3VL: Bool
+    let isChronos3: Bool
     let tiesWordEmbeddings: Bool
     let text: Data
 
@@ -31,6 +32,7 @@ struct ExportConfiguration {
         let rootModelType = root["model_type"] as? String
         modelType = textModelType.flatMap { $0.isEmpty ? nil : $0 } ?? rootModelType
         isQwen3VL = rootModelType == "qwen3_vl" || modelType == "qwen3_vl" || modelType == "qwen3_vl_text"
+        isChronos3 = rootModelType == "chronos3" || modelType == "chronos3"
 
         let topLevelTie = root["tie_word_embeddings"]
         let tie = (topLevelTie is NSNull ? nil : topLevelTie) ?? textFields["tie_word_embeddings"]

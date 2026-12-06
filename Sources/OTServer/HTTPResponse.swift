@@ -64,6 +64,8 @@ struct APIError: LocalizedError {
             self = error
         case let error as ImageFeatureUnavailable:
             self = .badRequest(error.localizedDescription, param: "images")
+        case let error as ForecastFeatureUnavailable:
+            self = .badRequest(error.localizedDescription, param: "model")
         case ModelLookupError.notFound(let message):
             self.init(status: .notFound, message: message, param: "model", code: "model_not_found")
         case ModelLookupError.invalid(let message):

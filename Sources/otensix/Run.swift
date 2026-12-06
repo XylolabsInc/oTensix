@@ -74,6 +74,9 @@ struct Run: AsyncParsableCommand {
             }
             throw RunError("pull it first: otensix pull \(escapeControls(name))")
         }
+        if model.isChronos3 {
+            throw RunError("\(escapeControls(name)) is a Chronos-3 model; use `otensix forecast`")
+        }
 
         let image = try images.first.map { try RunImage($0, exportDirectory: model.directory) }
         let interactive = prompt == nil && isatty(STDIN_FILENO) == 1

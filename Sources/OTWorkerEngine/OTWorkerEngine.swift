@@ -44,6 +44,7 @@ public actor OTWorkerEngine: Engine {
     private var shutdownTimer: Task<Void, Never>?
     private var pending: Pending?
     private var generation: WorkerGeneration?
+    private var activeForecast: WorkerForecast?
     private var cancellationTimer: Task<Void, Never>?
     private var operationInProgress = false
     private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
@@ -129,6 +130,7 @@ public actor OTWorkerEngine: Engine {
         }
         let hello = try await start()
         if options.requiresImage { try hello.requireImage() }
+        if options.requiresForecast { try hello.requireForecast() }
         let reply = try await request(WorkerRequest(
             type: .load, dir: model.exportDir, maxSeq: options.maxSeq, trace: options.trace,
             traceMB: options.traceMB, deviceID: options.deviceID, kernels: options.kernels
@@ -176,7 +178,7 @@ public actor OTWorkerEngine: Engine {
     }
 
     private func acquireTurn(forGeneration: Bool = false) async throws {
-        while operationInProgress || pending != nil || generation != nil {
+        while operationInProgress || pending != nil || generation != nil || activeForecast != nil {
             try Task.checkCancellation()
             if let active = generation {
                 if active.consumer.isTerminated {
@@ -312,8 +314,41 @@ public actor OTWorkerEngine: Engine {
         return stream
     }
 
-    /// Cancel the active generation or a submitted generation waiting to start.
+    public func forecast(_ params: ForecastParams) async throws -> ForecastResult {
+        try await acquireTurn()
+        defer { releaseTurn() }
+        let hello = try await start()
+        try Task.checkCancellation()
+        guard !closing, let outgoing else { throw terminalError ?? WorkerEngineError.closed }
+        try hello.requireForecast()
+        let number = Self.ids.add(1, ordering: .relaxed).newValue
+        let id = "r\(number)"
+        let frame = try FrameCodec.encode(WorkerRequest(
+            type: .forecast, id: id, series: params.series, horizon: params.horizon
+        ))
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                activeForecast = WorkerForecast(
+                    number: number, seriesCount: params.series.count, horizon: params.horizon,
+                    receiver: .caller(continuation)
+                )
+                outgoing.yield(frame)
+            }
+        } onCancel: {
+            Task { await self.cancelForecast(number: number) }
+        }
+    }
+
+    /// Cancel the active generation or forecast, or a submitted generation waiting to start.
     public func cancel() {
+        if let active = activeForecast {
+            cancelForecast(number: active.number)
+            return
+        }
         if let active = generation {
             cancelGeneration(number: active.number)
             return
@@ -387,8 +422,31 @@ public actor OTWorkerEngine: Engine {
         active.continuation.yield(.token(token))
     }
 
+    private func cancelForecast(number: UInt64) {
+        guard var active = activeForecast, active.number == number else { return }
+        if case .caller(let continuation) = active.receiver {
+            active.receiver = .canceled
+            continuation.resume(throwing: CancellationError())
+        }
+        if !active.cancelSent, !closing, outgoing != nil {
+            active.cancelSent = true
+            activeForecast = active
+            sendCancel(id: active.id)
+            watchCancellation()
+        } else {
+            activeForecast = active
+        }
+    }
+
     private func finishGeneration() {
         generation = nil
+        cancellationTimer?.cancel()
+        cancellationTimer = nil
+        resumeWaiters()
+    }
+
+    private func finishForecast() {
+        activeForecast = nil
         cancellationTimer?.cancel()
         cancellationTimer = nil
         resumeWaiters()
@@ -417,13 +475,37 @@ public actor OTWorkerEngine: Engine {
             finishGeneration()
             active.continuation.yield(.done(done))
             active.continuation.finish()
-        case .reply(.error(let id?, let error)):
-            guard let active = generation, active.id == id else {
-                fail(.protocolViolation("error has an unknown generation id"))
+        case .reply(.forecastResult(let id, let result)):
+            guard let active = activeForecast, active.id == id else {
+                fail(.protocolViolation("forecast_result has an unknown forecast id"))
                 return
             }
-            finishGeneration()
-            active.continuation.finish(throwing: error)
+            guard result.quantiles.count == active.seriesCount,
+                  result.mean.allSatisfy({ $0.count == active.horizon }) else {
+                fail(.protocolViolation("forecast_result does not match requested series or horizon"))
+                return
+            }
+            finishForecast()
+            if case .caller(let continuation) = active.receiver {
+                continuation.resume(returning: result)
+            }
+        case .reply(.error(let id?, let error)):
+            if let active = generation, active.id == id {
+                finishGeneration()
+                active.continuation.finish(throwing: error)
+            } else if let active = activeForecast, active.id == id {
+                finishForecast()
+                if case .caller(let continuation) = active.receiver {
+                    if case .worker(kind: "cancel", _) = error {
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            } else {
+                fail(.protocolViolation("error has an unknown request id"))
+                return
+            }
         case .reply(.error(nil, let error)):
             completeRequest(.failure(error))
         case .reply(let reply):
@@ -437,6 +519,7 @@ public actor OTWorkerEngine: Engine {
             cancellationTimer?.cancel()
             cancellationTimer = nil
             if let active = generation, !active.cancelSent { sendCancel(id: active.id) }
+            if let active = activeForecast, !active.cancelSent { sendCancel(id: active.id) }
             if let frame = try? FrameCodec.encode(WorkerRequest(type: .exit)) { outgoing?.yield(frame) }
             process?.closeInput()
             watchExit()
@@ -535,6 +618,10 @@ public actor OTWorkerEngine: Engine {
         for request in queued { request.continuation.finish(throwing: error) }
         generation?.continuation.finish(throwing: error)
         generation = nil
+        if case .caller(let continuation) = activeForecast?.receiver {
+            continuation.resume(throwing: error)
+        }
+        activeForecast = nil
         resumeWaiters(throwing: error)
 
         if let process {

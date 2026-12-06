@@ -40,6 +40,20 @@ public struct SchedulerRequest: Sendable {
     }
 }
 
+public struct SchedulerForecastRequest: Sendable {
+    public let model: SchedulerModel
+    public let params: ForecastParams
+    public let keepAlive: KeepAlive
+
+    public init(
+        model: SchedulerModel, params: ForecastParams, keepAlive: KeepAlive = .seconds(300)
+    ) {
+        self.model = model
+        self.params = params
+        self.keepAlive = keepAlive
+    }
+}
+
 public enum SchedulerEvent: Sendable, Equatable {
     /// Positions start at one and can change when another queued request is canceled.
     case queued(position: Int)
@@ -102,21 +116,41 @@ public actor Scheduler {
 
         await acquireRouting()
         defer { releaseRouting() }
-        if Task.isCancelled {
+        guard let chip = await pickChip(for: request.model.reference) else {
             return AsyncThrowingStream { $0.finish(throwing: CancellationError()) }
         }
+        return await chip.enqueue(prepared)
+    }
+
+    public func forecast(_ request: SchedulerForecastRequest) async throws -> ForecastResult {
+        let prepared = try PreparedForecast(request)
+        let stream: AsyncThrowingStream<ForecastResult, any Error>
+        await acquireRouting()
+        do {
+            defer { releaseRouting() }
+            guard let chip = await pickChip(for: request.model.reference) else {
+                throw CancellationError()
+            }
+            stream = await chip.enqueueForecast(prepared)
+        }
+        var iterator = stream.makeAsyncIterator()
+        guard let result = try await iterator.next() else {
+            throw CancellationError()
+        }
+        return result
+    }
+
+    private func pickChip(for model: ModelRef) async -> Chip? {
+        if Task.isCancelled { return nil }
         var states: [Chip.RoutingState] = []
         for chip in chips { states.append(await chip.routingState()) }
-        if Task.isCancelled {
-            return AsyncThrowingStream { $0.finish(throwing: CancellationError()) }
-        }
+        if Task.isCancelled { return nil }
         let healthy = states.indices.filter { !states[$0].broken }
         let indices = healthy.isEmpty ? Array(states.indices) : healthy
-        let model = request.model.reference
         let index = indices.first(where: { states[$0].model == model || states[$0].requestedModel == model })
             ?? indices.first(where: { states[$0].idle })
             ?? indices.min(by: { states[$0].queued < states[$1].queued })!
-        return await chips[index].enqueue(prepared)
+        return chips[index]
     }
 
     /// Waits for earlier requests on each chip before unloading the named model.
@@ -177,6 +211,16 @@ struct PreparedRequest: Sendable {
         }
         self.request = request
         self.maxSeq = ((request.numCtx + 31) / 32) * 32
+        self.lifetime = try request.keepAlive.parse()
+    }
+}
+
+struct PreparedForecast: Sendable {
+    let request: SchedulerForecastRequest
+    let lifetime: Lifetime
+
+    init(_ request: SchedulerForecastRequest) throws {
+        self.request = request
         self.lifetime = try request.keepAlive.parse()
     }
 }

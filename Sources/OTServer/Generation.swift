@@ -38,6 +38,12 @@ extension Server {
             result.totalDuration = nanoseconds(start.duration(to: clock.now))
             return result
         }
+        guard !model.isChronos3 else {
+            throw APIError.badRequest(
+                "Model '\(input.model)' is a Chronos-3 model; use POST /api/forecast.",
+                param: "model"
+            )
+        }
 
         try Task.checkCancellation()
         let imagePrompt: ImagePrompt?
@@ -182,7 +188,7 @@ private func nanoseconds(_ seconds: Double) -> Int64 {
     return value < Double(Int64.max) ? Int64(value) : Int64.max
 }
 
-private func nanoseconds(_ duration: Duration) -> Int64 {
+func nanoseconds(_ duration: Duration) -> Int64 {
     let parts = duration.components
     return nanoseconds(Double(parts.seconds) + Double(parts.attoseconds) / 1e18)
 }

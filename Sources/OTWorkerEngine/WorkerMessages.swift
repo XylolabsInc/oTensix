@@ -24,10 +24,16 @@ public struct WorkerHello: Sendable, Equatable {
             throw ImageFeatureUnavailable(installedVersion: tensixRunner)
         }
     }
+
+    func requireForecast() throws {
+        guard features.contains("forecast") else {
+            throw ForecastFeatureUnavailable(installedVersion: tensixRunner)
+        }
+    }
 }
 
 enum RequestType: String, Codable, Sendable {
-    case hello, load, generate, cancel, encode, render, unload, exit
+    case hello, load, generate, forecast, cancel, encode, render, unload, exit
 }
 
 struct WorkerRequest: Codable, Sendable {
@@ -44,18 +50,20 @@ struct WorkerRequest: Codable, Sendable {
     var maxNew: Int?
     var stopIDs: [UInt32]?
     var image: String?
+    var series: [[Double?]]?
+    var horizon: Int?
     var text: String?
     var messages: [ChatMessage]?
     var think: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case type, proto, dir, maxSeq = "max_seq", trace, traceMB = "trace_mb", deviceID = "device_id", kernels
-        case id, tokens, maxNew = "max_new", stopIDs = "stop_ids", image, text, messages, think
+        case id, tokens, maxNew = "max_new", stopIDs = "stop_ids", image, series, horizon, text, messages, think
     }
 }
 
 enum ReplyType: String, Decodable, Sendable {
-    case hello, loaded, token, done, error, encoded, rendered, unloaded
+    case hello, loaded, token, done, forecastResult = "forecast_result", error, encoded, rendered, unloaded
 }
 
 enum WorkerReply: Decodable, Sendable {
@@ -63,6 +71,7 @@ enum WorkerReply: Decodable, Sendable {
     case loaded(LoadInfo)
     case token(id: String, UInt32)
     case done(id: String, DoneInfo)
+    case forecastResult(id: String, ForecastResult)
     case error(id: String?, WorkerEngineError)
     case encoded([UInt32])
     case rendered(String)
@@ -74,6 +83,7 @@ enum WorkerReply: Decodable, Sendable {
         case .loaded: .loaded
         case .token: .token
         case .done: .done
+        case .forecastResult: .forecastResult
         case .error: .error
         case .encoded: .encoded
         case .rendered: .rendered
@@ -83,7 +93,7 @@ enum WorkerReply: Decodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case type, proto, tensixRunner = "tensix_runner", ttnn, device, family, maxSeq = "max_seq", seconds
-        case id, token = "t", kind, msg, ids, text, features
+        case id, token = "t", kind, msg, ids, text, features, levels, quantiles, mean
     }
 
     init(from decoder: any Decoder) throws {
@@ -118,6 +128,27 @@ enum WorkerReply: Decodable, Sendable {
             self = .token(id: try fields.decode(String.self, forKey: .id), try fields.decode(UInt32.self, forKey: .token))
         case .done:
             self = .done(id: try fields.decode(String.self, forKey: .id), try DoneInfo(from: decoder))
+        case .forecastResult:
+            let id = try fields.decode(String.self, forKey: .id)
+            let levels = try fields.decode([Double].self, forKey: .levels)
+            let quantiles = try fields.decode([[[Double]]].self, forKey: .quantiles)
+            let mean = try fields.decode([[Double]].self, forKey: .mean)
+            let seconds = try fields.decode(Double.self, forKey: .seconds)
+            let horizon = mean.first?.count ?? 0
+            guard !levels.isEmpty, levels.allSatisfy(\.isFinite),
+                  seconds.isFinite, seconds >= 0,
+                  !quantiles.isEmpty, quantiles.count == mean.count, horizon > 0,
+                  mean.allSatisfy({ $0.count == horizon && $0.allSatisfy(\.isFinite) }),
+                  quantiles.allSatisfy({ series in
+                      series.count == levels.count
+                          && series.allSatisfy { $0.count == horizon && $0.allSatisfy(\.isFinite) }
+                  }) else {
+                throw WorkerEngineError.protocolViolation("forecast_result has invalid shape or non-finite values")
+            }
+            self = .forecastResult(
+                id: id,
+                ForecastResult(levels: levels, quantiles: quantiles, mean: mean, seconds: seconds)
+            )
         case .error:
             self = .error(id: try fields.decodeIfPresent(String.self, forKey: .id), .worker(
                 kind: try fields.decode(String.self, forKey: .kind),

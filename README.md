@@ -46,6 +46,7 @@ Set `OTENSIX_PYTHON` or `OTENSIX_WORKER_COMMAND` to override the configured work
 source ~/tensix-runner/scripts/ttsim.sh bh    # ttsim only
 otensix pull qwen4:35b
 otensix run qwen4:35b "What is the capital of South Korea?" --max-new 32
+otensix forecast chronos-3:tiny --input holdout.csv --horizon 8
 otensix serve                                 # http://127.0.0.1:11435
 
 # Native engine (Qwen3 only, no Python):
@@ -70,7 +71,7 @@ otensix run qwen3:1.7b "Why is the sky blue?" --max-new 4 --engine native
 | Mistral | `mistral:7b` | Wormhole, Blackhole |
 | Qwen3-VL (text and image) | `qwen3-vl:4b`, `qwen3-vl:8b` | Blackhole |
 
-[MODELS.md](MODELS.md) lists all 83 models with their short names, chips and checks, and the
+[MODELS.md](MODELS.md) lists every model with its short names, chips and checks, and the
 `--kernels` setting Qwen3.6-35B-A3B needs.
 
 ## HTTP API

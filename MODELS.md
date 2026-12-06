@@ -7,7 +7,7 @@ worker configured with `OTENSIX_WORKER_COMMAND` or `worker_command` in `~/.otens
 
 | Model | Short name | Engines | Chips | Check |
 |---|---|---|---|---|
-| Qwen4-35B-A3B | `qwen4:35b`, `qwen4:35b-a3b` | worker | Blackhole | full model, Blackhole hardware |
+| Qwen4-35B-A3B | `qwen4:35b`, `qwen4:35b-a3b` | worker | Blackhole | works on hardware |
 | Qwen3-0.6B | `qwen3:0.6b` | worker | Wormhole, Blackhole | full model, Blackhole and Wormhole |
 | Qwen3-1.7B | `qwen3:1.7b` | worker, native | Wormhole, Blackhole | full model, Blackhole and Wormhole |
 | Qwen3-4B | `qwen3:4b` | worker, native | Wormhole, Blackhole | pcc, Blackhole and Wormhole |
@@ -90,5 +90,6 @@ worker configured with `OTENSIX_WORKER_COMMAND` or `worker_command` in `~/.otens
 | Hy-MT3-7B | `hy-mt3:7b` | worker | Blackhole | layers, Blackhole |
 | NVIDIA-Nemotron-3-Nano-30B-A3B | `nemotron3-nano:30b` | worker | Blackhole | layers, Blackhole |
 | NVIDIA-Nemotron-3.5-Lightning-30B-A3B | `nemotron3.5-lightning:30b` | worker | Blackhole | shares NVIDIA-Nemotron-3-Nano-30B-A3B's layers check |
+| Chronos-3 | `chronos-3:tiny`, `chronos-3:mini`, `chronos-3:small`, `chronos-3:base`, `chronos-3:large` | worker | Blackhole | layers, Blackhole |
 
 Aliases such as `qwen3:8b-bfp8` select BFP8 exports. [Alias list](Sources/OTStore/DefaultAliases.swift).

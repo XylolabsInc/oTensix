@@ -27,6 +27,7 @@ actor Chip {
         let trace: Bool
         let traceMB: Int
         let kernels: Bool
+        let isForecast: Bool
         var expiresAt: Date?
         var deadline: ContinuousClock.Instant?
     }
@@ -39,8 +40,16 @@ actor Chip {
         var position: Int?
     }
 
+    private struct PendingForecast {
+        let id: UUID
+        let request: PreparedForecast
+        let continuation: AsyncThrowingStream<ForecastResult, any Error>.Continuation
+        let cancellation: CancellationFlag
+    }
+
     private enum Work {
         case request(Pending)
+        case forecast(PendingForecast)
         case unload(String, CheckedContinuation<Void, any Error>)
     }
 
@@ -49,6 +58,7 @@ actor Chip {
         var model: ModelRef?
         var canceled = false
         var generation: Task<Void, any Error>?
+        var forecast: Task<ForecastResult, any Error>?
     }
 
     private static let expiryBackoff: [Duration] = [.seconds(1), .seconds(5), .seconds(30), .seconds(60)]
@@ -81,8 +91,10 @@ actor Chip {
             idle: active == nil && queue.isEmpty && failedLoad == nil && !shuttingDown,
             broken: failedLoad != nil || shuttingDown,
             queued: queue.reduce(0) { count, work in
-                if case .request = work { return count + 1 }
-                return count
+                switch work {
+                case .request, .forecast: return count + 1
+                case .unload: return count
+                }
             }
         )
     }
@@ -114,6 +126,25 @@ actor Chip {
         return stream
     }
 
+    func enqueueForecast(_ request: PreparedForecast) -> AsyncThrowingStream<ForecastResult, any Error> {
+        let (stream, continuation) = AsyncThrowingStream<ForecastResult, any Error>.makeStream()
+        let requestID = UUID()
+        let cancellation = CancellationFlag()
+        continuation.onTermination = { [weak self] termination in
+            if case .cancelled = termination {
+                cancellation.cancel()
+                Task { await self?.cancel(requestID) }
+            }
+        }
+        cancelTimer()
+        queue.append(.forecast(PendingForecast(
+            id: requestID, request: request, continuation: continuation, cancellation: cancellation
+        )))
+        if active != nil { updatePositions() }
+        startNext()
+        return stream
+    }
+
     func unload(_ model: String) async throws {
         try await withCheckedThrowingContinuation { continuation in
             cancelTimer()
@@ -124,16 +155,23 @@ actor Chip {
 
     private func cancel(_ requestID: UUID) {
         if let index = queue.firstIndex(where: {
-            if case .request(let pending) = $0 { return pending.id == requestID }
-            return false
+            switch $0 {
+            case .request(let pending): return pending.id == requestID
+            case .forecast(let pending): return pending.id == requestID
+            case .unload: return false
+            }
         }) {
-            queue.remove(at: index)
+            let removed = queue.remove(at: index)
+            if case .forecast(let pending) = removed {
+                pending.continuation.finish(throwing: CancellationError())
+            }
             updatePositions()
             return
         }
         guard active?.id == requestID else { return }
         active?.canceled = true
         active?.generation?.cancel()
+        active?.forecast?.cancel()
     }
 
     private func startNext() {
@@ -145,6 +183,12 @@ actor Chip {
             case .request(let pending):
                 if pending.cancellation.isCanceled { continue }
                 active = Active(id: pending.id, model: pending.request.request.model.reference)
+            case .forecast(let pending):
+                if pending.cancellation.isCanceled {
+                    pending.continuation.finish(throwing: CancellationError())
+                    continue
+                }
+                active = Active(id: pending.id, model: pending.request.request.model.reference)
             case .unload:
                 active = Active(id: UUID())
             }
@@ -152,6 +196,8 @@ actor Chip {
             switch work {
             case .request(let pending):
                 Task { await run(pending) }
+            case .forecast(let pending):
+                Task { await runForecast(pending) }
             case .unload(let model, let continuation):
                 Task { await runUnload(model, continuation) }
             }
@@ -163,12 +209,18 @@ actor Chip {
     private func updatePositions() {
         var position = 0
         for index in queue.indices {
-            guard case .request(var pending) = queue[index] else { continue }
-            position += 1
-            if pending.position != position {
-                pending.position = position
-                pending.continuation.yield(.queued(position: position))
-                queue[index] = .request(pending)
+            switch queue[index] {
+            case .request(var pending):
+                position += 1
+                if pending.position != position {
+                    pending.position = position
+                    pending.continuation.yield(.queued(position: position))
+                    queue[index] = .request(pending)
+                }
+            case .forecast:
+                position += 1
+            case .unload:
+                continue
             }
         }
     }
@@ -223,6 +275,54 @@ actor Chip {
         }
     }
 
+    private func runForecast(_ pending: PendingForecast) async {
+        defer {
+            active = nil
+            startNext()
+        }
+        guard !pending.cancellation.isCanceled else {
+            pending.continuation.finish(throwing: CancellationError())
+            return
+        }
+        let model = pending.request.request.model.reference
+        var result: ForecastResult?
+        var failure: (any Error)?
+        do {
+            try await prepareForecast(pending)
+            if active?.canceled == false, !pending.cancellation.isCanceled, let engine = resident?.engine {
+                let request = pending.request.request
+                let work = Task { try await engine.forecast(request.params) }
+                active?.forecast = work
+                do { result = try await work.value } catch { failure = error }
+                active?.forecast = nil
+            } else {
+                failure = CancellationError()
+            }
+        } catch {
+            failure = error
+        }
+
+        if resident?.model.reference == model {
+            setLifetime(pending.request.lifetime)
+            if let failure, !(failure is CancellationError), !(failure is ForecastFeatureUnavailable) {
+                do { try await unloadResident() } catch { await shutDownBrokenResident() }
+            } else if case .seconds(0) = pending.request.lifetime {
+                do { try await unloadResident() } catch {
+                    delayExpiry()
+                    if failure == nil { failure = error }
+                }
+            }
+        }
+        if let failure {
+            pending.continuation.finish(throwing: failure)
+        } else if let result {
+            pending.continuation.yield(result)
+            pending.continuation.finish()
+        } else {
+            pending.continuation.finish(throwing: CancellationError())
+        }
+    }
+
     private func prepare(_ pending: Pending) async throws {
         let prepared = pending.request
         let request = prepared.request
@@ -230,7 +330,7 @@ actor Chip {
         if let resident,
            resident.model.reference != request.model.reference || resident.maxSeq < prepared.maxSeq
             || resident.trace != request.trace || resident.traceMB != request.traceMB
-            || resident.kernels != request.kernels {
+            || resident.kernels != request.kernels || resident.isForecast {
             do {
                 try await unloadResident()
             } catch {
@@ -261,10 +361,47 @@ actor Chip {
             let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
             resident = Resident(
                 engine: engine, model: request.model, maxSeq: info.maxSeq, trace: request.trace,
-                traceMB: request.traceMB, kernels: request.kernels
+                traceMB: request.traceMB, kernels: request.kernels, isForecast: false
             )
             setLifetime(prepared.lifetime)
             pending.continuation.yield(.loaded(info, seconds: seconds))
+        } else {
+            resident?.model = request.model
+            setLifetime(prepared.lifetime)
+        }
+    }
+
+    private func prepareForecast(_ pending: PendingForecast) async throws {
+        let prepared = pending.request
+        let request = prepared.request
+        if let failedLoad { throw failedLoad.error }
+        if let resident, resident.model.reference != request.model.reference || !resident.isForecast {
+            do {
+                try await unloadResident()
+            } catch {
+                await shutDownBrokenResident()
+                throw error
+            }
+        }
+        if active?.canceled == true || pending.cancellation.isCanceled { return }
+        if resident == nil {
+            let engine = factory(id, request.model.reference)
+            let options = LoadOptions(
+                maxSeq: ForecastLimits.maxSeriesLength, trace: false, traceMB: 0,
+                deviceID: id, kernels: false, requiresForecast: true
+            )
+            let info: LoadInfo
+            do {
+                info = try await engine.load(request.model.reference, options)
+            } catch {
+                await cleanUpFailedLoad(request.model.reference, engine: engine, loadError: error)
+                throw error
+            }
+            resident = Resident(
+                engine: engine, model: request.model, maxSeq: info.maxSeq, trace: false,
+                traceMB: 0, kernels: false, isForecast: true
+            )
+            setLifetime(prepared.lifetime)
         } else {
             resident?.model = request.model
             setLifetime(prepared.lifetime)

@@ -58,6 +58,16 @@ final class RunInterrupts: @unchecked Sendable {
         }
     }
 
+    func beginForecast(_ params: ForecastParams) -> Task<ForecastResult, any Error>? {
+        lock.withLock {
+            guard !isTerminating else { return nil }
+            let task = Task { [engine] in try await engine.forecast(params) }
+            active = true
+            interrupted = false
+            return task
+        }
+    }
+
     func end() async -> Bool {
         let (wasInterrupted, pending) = lock.withLock {
             active = false

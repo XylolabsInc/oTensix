@@ -13,6 +13,9 @@ public protocol Engine: Sendable {
     /// either default with a positive value below 9e9 seconds. The timeout
     /// restarts at the first token if cancellation was sent before it.
     func generate(_ ids: [UInt32], _ params: GenerateParams) -> AsyncThrowingStream<TokenEvent, Error>
+    /// Runs an independent Chronos-3 forecast on the loaded export. Canceling the task cancels the
+    /// in-flight request in the engine; later engine calls wait for cancellation cleanup to finish.
+    func forecast(_ params: ForecastParams) async throws -> ForecastResult
     func unload() async throws
     /// Stops the engine and waits for it to release the device.
     func shutdown() async
@@ -35,10 +38,11 @@ public struct LoadOptions: Sendable, Equatable {
     public let deviceID: Int
     public let kernels: Bool
     public let requiresImage: Bool
+    public let requiresForecast: Bool
 
     public init(
         maxSeq: Int, trace: Bool = false, traceMB: Int = 0, deviceID: Int = 0, kernels: Bool = false,
-        requiresImage: Bool = false
+        requiresImage: Bool = false, requiresForecast: Bool = false
     ) {
         self.maxSeq = maxSeq
         self.trace = trace
@@ -46,6 +50,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.deviceID = deviceID
         self.kernels = kernels
         self.requiresImage = requiresImage
+        self.requiresForecast = requiresForecast
     }
 }
 

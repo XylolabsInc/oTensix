@@ -31,6 +31,7 @@ public struct Server: Sendable {
         router.delete("/api/delete") { request, context in try await delete(request, context: context) }
         router.post("/api/generate") { request, context in try await generation(.generate, request, context) }
         router.post("/api/chat") { request, context in try await generation(.chat, request, context) }
+        router.post("/api/forecast") { request, context in try await forecast(request, context: context) }
 
         router.get("/v1/models") { _, _ in try await openAIModels() }
         router.get("/v1/models/**") { request, _ in try await openAIModel(request) }

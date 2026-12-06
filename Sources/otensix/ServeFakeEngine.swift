@@ -19,6 +19,7 @@ actor ServeFakeEngine: Engine {
 
     private let generation = Mutex<(id: UUID, task: Task<Void, Never>)?>(nil)
     private var loadTask: Task<LoadInfo, any Error>?
+    private var forecastTask: Task<ForecastResult, any Error>?
     private var plain: [UInt32] = []
     private var thinking: [UInt32] = []
     private var thinkingSuffix: [UInt32] = []
@@ -36,6 +37,11 @@ actor ServeFakeEngine: Engine {
 
     private func loadScript(_ model: ModelRef, _ options: LoadOptions) async throws -> LoadInfo {
         defer { loadTask = nil }
+        let device = DeviceInfo(arch: "fake", grid: [], dramBanks: 0, l1Bytes: 0, simulator: false)
+        if options.requiresForecast {
+            try Task.checkCancellation()
+            return LoadInfo(family: "chronos3", maxSeq: ForecastLimits.maxSeriesLength, seconds: 0, device: device)
+        }
         let tokenizer = try await OTPrompt(exportDirectory: URL(fileURLWithPath: model.exportDir))
         let script = "Hello across the stop boundary." + String(repeating: " more", count: 256)
         let plain = try tokenizer.encode(script)
@@ -46,7 +52,6 @@ actor ServeFakeEngine: Engine {
         self.plain = plain
         self.thinking = thinking
         self.thinkingSuffix = thinkingSuffix
-        let device = DeviceInfo(arch: "fake", grid: [], dramBanks: 0, l1Bytes: 0, simulator: false)
         return LoadInfo(family: "fake", maxSeq: options.maxSeq, seconds: 0, device: device)
     }
 
@@ -109,6 +114,33 @@ actor ServeFakeEngine: Engine {
         output.finish(throwing: failure)
     }
 
+    func forecast(_ params: ForecastParams) async throws -> ForecastResult {
+        try await waitForWork()
+        let task = Task<ForecastResult, any Error> {
+            try await Task.sleep(for: .milliseconds(35))
+            try Task.checkCancellation()
+            let levels = [0.001, 0.005] + (1...99).map { Double($0) / 100.0 } + [0.995, 0.999]
+            let quantiles = params.series.map { row in
+                let base = row.compactMap { $0 }.last ?? 0.0
+                return levels.map { level in
+                    Array(repeating: base + level, count: params.horizon)
+                }
+            }
+            let mean = params.series.map { row in
+                let base = row.compactMap { $0 }.last ?? 0.0
+                return Array(repeating: base + 0.5, count: params.horizon)
+            }
+            return ForecastResult(levels: levels, quantiles: quantiles, mean: mean, seconds: 0.035)
+        }
+        forecastTask = task
+        defer { forecastTask = nil }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
     func unload() async throws {
         try await waitForWork()
         plain.removeAll()
@@ -118,6 +150,7 @@ actor ServeFakeEngine: Engine {
 
     func shutdown() async {
         loadTask?.cancel()
+        forecastTask?.cancel()
         generation.withLock { $0?.task.cancel() }
         // Finish unloading even if the caller is canceled.
         _ = await Task { try await unload() }.result
@@ -128,6 +161,8 @@ actor ServeFakeEngine: Engine {
             try Task.checkCancellation()
             if let loadTask {
                 _ = await loadTask.result
+            } else if let forecastTask {
+                _ = await forecastTask.result
             } else if let active = generation.withLock({ $0 }) {
                 await active.task.value
             } else {

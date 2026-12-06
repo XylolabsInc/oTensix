@@ -69,11 +69,17 @@ public final class NativeEngine: Engine {
                         guard !options.trace, !options.kernels else {
                             throw ExportError("native Qwen3 supports eager execution without tensix-kernels")
                         }
+                        guard !options.requiresForecast else {
+                            throw ExportError("Chronos-3 forecasts require the worker engine. Use --engine worker.")
+                        }
                         let start = DispatchTime.now()
                         let directory = URL(fileURLWithPath: model.exportDir, isDirectory: true)
                         let config = try ExportConfiguration(at: directory.appendingPathComponent("config.json"))
                         guard !config.isQwen3VL else {
                             throw ExportError("Qwen3-VL requires the worker engine. Use --engine worker.")
+                        }
+                        guard !config.isChronos3 else {
+                            throw ExportError("Chronos-3 requires the worker engine. Use --engine worker.")
                         }
                         let export = try Export(directory: directory, config: config)
                         guard export.modelType == "qwen3" else {
@@ -139,6 +145,10 @@ public final class NativeEngine: Engine {
         }
         if let rejected { events.finish(throwing: rejected) }
         return stream
+    }
+
+    public func forecast(_ params: ForecastParams) async throws -> ForecastResult {
+        throw ExportError("Chronos-3 forecasts require the worker engine.")
     }
 
     public func cancel() {

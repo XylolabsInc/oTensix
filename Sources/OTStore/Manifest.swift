@@ -55,6 +55,15 @@ public struct StoredModel: Sendable {
         self.manifest = manifest
         self.size = size
     }
+
+    public var isChronos3: Bool {
+        let url = directory.appendingPathComponent("config.json")
+        guard let data = try? Data(contentsOf: url),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        return (object["model_type"] as? String) == "chronos3"
+    }
 }
 
 func hex(_ bytes: some Sequence<UInt8>) -> String {

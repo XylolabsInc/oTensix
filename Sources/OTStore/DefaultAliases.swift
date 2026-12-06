@@ -87,6 +87,11 @@ let defaultAliases: [String: ModelAlias] = {
         ("hy-mt3:7b", "Hy-MT3-7B", "bfp4", "bfp8"),
         ("nemotron3-nano:30b", "NVIDIA-Nemotron-3-Nano-30B-A3B", "bfp4", nil),
         ("nemotron3.5-lightning:30b", "NVIDIA-Nemotron-3.5-Lightning-30B-A3B", "bfp4", nil),
+        ("chronos-3:tiny", "chronos-3-tiny", "bfp4", "bfp8"),
+        ("chronos-3:mini", "chronos-3-mini", "bfp4", "bfp8"),
+        ("chronos-3:small", "chronos-3-small", "bfp4", "bfp8"),
+        ("chronos-3:base", "chronos-3-base", "bfp4", "bfp8"),
+        ("chronos-3:large", "chronos-3-large", "bfp4", "bfp8"),
     ]
     var aliases: [String: ModelAlias] = [:]
     for export in exports {

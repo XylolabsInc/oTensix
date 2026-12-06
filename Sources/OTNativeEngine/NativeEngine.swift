@@ -69,7 +69,12 @@ public final class NativeEngine: Engine {
                             throw ExportError("native Qwen3 supports eager execution without tensix-kernels")
                         }
                         let start = DispatchTime.now()
-                        let export = try Export(directory: URL(fileURLWithPath: model.exportDir, isDirectory: true))
+                        let directory = URL(fileURLWithPath: model.exportDir, isDirectory: true)
+                        let config = try ExportConfiguration(at: directory.appendingPathComponent("config.json"))
+                        guard !config.isQwen3VL else {
+                            throw ExportError("Qwen3-VL requires the worker engine. Use --engine worker.")
+                        }
+                        let export = try Export(directory: directory, config: config)
                         guard export.modelType == "qwen3" else {
                             throw ExportError("native engine requires a Qwen3 export, found \(export.modelType ?? "unknown")")
                         }
@@ -100,6 +105,10 @@ public final class NativeEngine: Engine {
 
     public func generate(_ ids: [UInt32], _ params: GenerateParams) -> AsyncThrowingStream<TokenEvent, any Error> {
         let (stream, events) = Stream.makeStream()
+        guard params.image == nil else {
+            events.finish(throwing: ExportError("Image prompts require the worker engine."))
+            return stream
+        }
         let request = Generation()
         events.onTermination = { termination in
             if case .cancelled = termination {

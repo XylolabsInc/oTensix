@@ -34,23 +34,30 @@ public struct LoadOptions: Sendable, Equatable {
     public let traceMB: Int
     public let deviceID: Int
     public let kernels: Bool
+    public let requiresImage: Bool
 
-    public init(maxSeq: Int, trace: Bool = false, traceMB: Int = 0, deviceID: Int = 0, kernels: Bool = false) {
+    public init(
+        maxSeq: Int, trace: Bool = false, traceMB: Int = 0, deviceID: Int = 0, kernels: Bool = false,
+        requiresImage: Bool = false
+    ) {
         self.maxSeq = maxSeq
         self.trace = trace
         self.traceMB = traceMB
         self.deviceID = deviceID
         self.kernels = kernels
+        self.requiresImage = requiresImage
     }
 }
 
 public struct GenerateParams: Sendable, Equatable {
     public let maxNew: Int
     public let stopIDs: [UInt32]
+    public let image: String?
 
-    public init(maxNew: Int, stopIDs: [UInt32] = []) {
+    public init(maxNew: Int, stopIDs: [UInt32] = [], image: String? = nil) {
         self.maxNew = maxNew
         self.stopIDs = stopIDs
+        self.image = image
     }
 }
 

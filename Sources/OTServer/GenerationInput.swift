@@ -15,6 +15,7 @@ struct GenerationInput: Sendable {
     let model: String
     let prompt: String
     let messages: [ChatMessage]
+    let image: Data?
     let raw: Bool
     let think: Bool
     let stream: Bool
@@ -26,7 +27,7 @@ struct GenerationInput: Sendable {
     let stops: [String]
 
     var maxSeq: Int { ((numCtx + 31) / 32) * 32 }
-    var hasInput: Bool { route.isChat ? !messages.isEmpty : !prompt.isEmpty || !messages.isEmpty }
+    var hasInput: Bool { route.isChat ? !messages.isEmpty : !prompt.isEmpty || !messages.isEmpty || image != nil }
 
     init(_ body: GenerationBody, route: GenerationRoute, strictSampling: Bool, defaultContextLength: Int) throws {
         try body.validate(for: route)
@@ -37,6 +38,8 @@ struct GenerationInput: Sendable {
         model = body.model
         prompt = body.prompt?.text ?? ""
         raw = route == .completions || (route == .generate && body.raw == true)
+        let images = body.images.map(ImageInput.base64) + (body.messages ?? []).flatMap(\.images)
+        image = try ImageInput.decodeOne(images, for: route, raw: raw)
         think = !route.isOpenAI && body.think == true
         stream = body.stream ?? !route.isOpenAI
         includeUsage = body.streamOptions?.includeUsage == true

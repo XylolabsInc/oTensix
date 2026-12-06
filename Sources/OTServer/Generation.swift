@@ -40,19 +40,37 @@ extension Server {
         }
 
         try Task.checkCancellation()
+        let imagePrompt: ImagePrompt?
+        do {
+            imagePrompt = try input.image.map { _ in try ImagePrompt(exportDirectory: model.directory) }
+        } catch ImagePromptError.unsupportedModel {
+            throw APIError.unsupported("images")
+        }
         let prompt = try await OTPrompt(exportDirectory: model.directory)
         let (ids, startsInReasoning) = try preparePrompt(input, using: prompt)
-        guard ids.count <= input.maxSeq else {
+        do {
+            try imagePrompt?.validate(ids)
+        } catch let error as ImagePromptError {
+            throw APIError.badRequest(error.localizedDescription, param: "images")
+        }
+        guard imagePrompt != nil || ids.count <= input.maxSeq else {
             throw APIError.badRequest(
                 "Prompt uses \(ids.count) tokens, exceeding num_ctx (\(input.maxSeq) rounded).", param: "num_ctx"
             )
         }
         let loadingOnly = !input.route.isOpenAI && !input.hasInput
-        let limit = loadingOnly ? 0 : min(input.maxNew, input.maxSeq - ids.count)
+        let limit = if loadingOnly { 0 } else if imagePrompt != nil {
+            input.maxNew
+        } else {
+            min(input.maxNew, input.maxSeq - ids.count)
+        }
+        try Task.checkCancellation()
+        let upload = try input.image.map { try ImageFiles(home: store.home).write($0, logger: logger) }
+        defer { upload?.remove(logger: logger) }
         let reference = ModelRef(exportDir: model.directory.path, name: model.name)
         let scheduled = SchedulerRequest(
             model: SchedulerModel(reference, sizeBytes: UInt64(model.size)),
-            ids: ids, params: GenerateParams(maxNew: limit, stopIDs: prompt.stopIDs.sorted()),
+            ids: ids, params: GenerateParams(maxNew: limit, stopIDs: prompt.stopIDs.sorted(), image: upload?.path),
             numCtx: input.numCtx, keepAlive: input.keepAlive
         )
 
@@ -149,7 +167,10 @@ extension Server {
             return (ids, !closed)
         }
         var messages = input.messages
-        if !input.route.isChat { messages.append(["role": "user", "content": input.prompt]) }
+        if !input.route.isChat {
+            messages.append(input.image == nil ? ["role": "user", "content": input.prompt]
+                : ImagePrompt.userMessage(input.prompt))
+        }
         let rendered = try tokenizer.renderChatPrompt(messages, thinking: input.think)
         return (try tokenizer.encode(rendered.text), rendered.startsInReasoning)
     }

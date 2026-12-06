@@ -13,6 +13,8 @@ let defaultAliases: [String: ModelAlias] = {
         ("qwen3-instruct:4b", "Qwen3-4B-Instruct-2507", "bfp4", "bfp8"),
         ("qwen3-saferl:4b", "Qwen3-4B-SafeRL", "bfp4", "bfp8"),
         ("qwen3-thinking:4b", "Qwen3-4B-Thinking-2507", "bfp4", "bfp8"),
+        ("qwen3-vl:4b", "Qwen3-VL-4B-Instruct", "bfp4", nil),
+        ("qwen3-vl:8b", "Qwen3-VL-8B-Instruct", "bfp4", nil),
         ("internvl3.5:8b", "InternVL3.5-8B", "text-bfp4", nil),
         ("cosmos3:nano", "Cosmos3-Nano", "text-bfp4", "text-bfp8"),
         ("qwen3.5:0.8b", "Qwen3.5-0.8B", "bfp4", nil),

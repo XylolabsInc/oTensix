@@ -26,6 +26,7 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/CTTNN/include/module.modulemap` | ours |  | 1 | 1 | module map of the C library's header |
 | `Sources/CTTNN/include/otensix_tt.h` | ours |  | 94 | 1 | the C library's API |
 | `Sources/CTTNN/runtime.c` | ours |  | 86 | 1 | loads `libotensix_tt` with `dlopen` |
+| `Sources/OTEngine/ImageFeatureUnavailable.swift` | ours |  |  |  | worker image feature error |
 | `Sources/OTEngine/OTEngine.swift` | ours |  | 33 | 1 |  |
 | `Sources/OTNativeEngine/Device.swift` | ours |  | 49 | 1 |  |
 | `Sources/OTNativeEngine/DeviceThread.swift` | ours |  | 21 | 1 |  |
@@ -49,6 +50,7 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/OTNativeEngine/TensorMath.swift` | ours |  | 53 | 1 |  |
 | `Sources/OTNativeEngine/TensorUpload.swift` | ours |  | 22 | 1 |  |
 | `Sources/OTPrompt/ChatTemplateSource.swift` | ours |  | 26 | 1 |  |
+| `Sources/OTPrompt/ImagePrompt.swift` | ours |  |  |  | image chat template parts and token validation |
 | `Sources/OTPrompt/IncrementalDetokenizer.swift` | ours |  | 19 | 1 | behaves as tensix-runner's text stream (holds back incomplete UTF-8) |
 | `Sources/OTPrompt/OTPrompt.swift` | ours |  | 32 | 1 |  |
 | `Sources/OTPrompt/PromptTemplate.swift` | ours |  | 39 | 1 | behaves as tensix-runner's chat template and BOS rules |
@@ -60,6 +62,8 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/OTServer/Generation.swift` | ours |  | 78 | 1 |  |
 | `Sources/OTServer/GenerationInput.swift` | ours |  | 39 | 1 |  |
 | `Sources/OTServer/HTTPResponse.swift` | ours |  | 62 | 1 |  |
+| `Sources/OTServer/ImageFiles.swift` | ours |  |  |  | request image storage |
+| `Sources/OTServer/ImageInput.swift` | ours |  |  |  | request image decoding |
 | `Sources/OTServer/Models.swift` | ours |  | 60 | 1 |  |
 | `Sources/OTServer/OTServer.swift` | ours |  | 31 | 1 |  |
 | `Sources/OTServer/OllamaGeneration.swift` | ours |  | 22 | 1 |  |

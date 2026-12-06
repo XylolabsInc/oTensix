@@ -126,7 +126,8 @@ public actor OTWorkerEngine: Engine {
             guard !closing else { throw WorkerEngineError.closed }
             self.terminalError = nil
         }
-        _ = try await start()
+        let hello = try await start()
+        if options.requiresImage { try hello.requireImage() }
         let reply = try await request(WorkerRequest(
             type: .load, dir: model.exportDir, maxSeq: options.maxSeq, trace: options.trace,
             traceMB: options.traceMB, deviceID: options.deviceID, kernels: options.kernels
@@ -328,11 +329,13 @@ public actor OTWorkerEngine: Engine {
         do {
             try await acquireTurn(forGeneration: true)
             defer { releaseTurn() }
-            _ = try await start()
+            let hello = try await start()
             try Task.checkCancellation()
             guard !closing, let outgoing else { throw terminalError ?? WorkerEngineError.closed }
+            if params.image != nil { try hello.requireImage() }
             let frame = try FrameCodec.encode(WorkerRequest(
-                type: .generate, id: request.id, tokens: ids, maxNew: params.maxNew, stopIDs: params.stopIDs
+                type: .generate, id: request.id, tokens: ids, maxNew: params.maxNew, stopIDs: params.stopIDs,
+                image: params.image
             ))
             guard removePreparing(request.number) != nil else { return }
             generation = request

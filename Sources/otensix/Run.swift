@@ -22,6 +22,8 @@ struct Run: AsyncParsableCommand {
 
     @Argument(help: "An installed model name or alias.") var name: String
     @Argument(help: "A prompt; omit to chat or read from standard input.") var prompt: String?
+    @Option(name: .customLong("image"), parsing: .singleValue, help: "Attach one still image from FILE.")
+    var images: [String] = []
     @Option(help: "Inference engine.") var engine: Backend = .worker
     @Option(name: .customLong("max-new"), help: "Maximum number of new tokens.") var maxNew = 256
     @Option(name: .customLong("max-seq"), help: "KV cache length, a positive multiple of 32.") var maxSeq = 1024
@@ -42,6 +44,9 @@ struct Run: AsyncParsableCommand {
         guard traceMB >= 0 else { throw ValidationError("--trace-mb must be nonnegative") }
         guard deviceID >= 0 else { throw ValidationError("--device-id must be nonnegative") }
         guard kernels != "" else { throw ValidationError("--kernels requires a nonempty path") }
+        guard images.count <= 1 else { throw ValidationError("--image accepts one file") }
+        guard images.first != "" else { throw ValidationError("--image requires a nonempty path") }
+        guard !raw || images.isEmpty else { throw ValidationError("--raw cannot be used with --image") }
     }
 
     func run() async throws {
@@ -56,6 +61,7 @@ struct Run: AsyncParsableCommand {
             throw RunError("pull it first: otensix pull \(escapeControls(name))")
         }
 
+        let image = try images.first.map { try RunImage($0, exportDirectory: model.directory) }
         let interactive = prompt == nil && isatty(STDIN_FILENO) == 1
         let input = interactive ? nil : (prompt ?? String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self))
         let tokenizer = try await OTPrompt(exportDirectory: model.directory)
@@ -88,16 +94,23 @@ struct Run: AsyncParsableCommand {
             writeError("loading \(model.name)...\n")
             let loaded = try await engine.load(
                 ModelRef(exportDir: model.directory.path, name: model.name),
-                LoadOptions(maxSeq: maxSeq, trace: trace, traceMB: traceMB, deviceID: deviceID, kernels: useKernels)
+                LoadOptions(
+                    maxSeq: maxSeq, trace: trace, traceMB: traceMB, deviceID: deviceID, kernels: useKernels,
+                    requiresImage: image != nil
+                )
             )
             if interrupts.isTerminating { await interrupts.park() }
             writeError("loaded \(model.name) in \(formatSeconds(loaded.seconds)) s\n")
             if let input {
-                let result = try await answer(input, messages: [], tokenizer: tokenizer, interrupts: interrupts)
+                let result = try await answer(
+                    input, messages: [], image: image, tokenizer: tokenizer, interrupts: interrupts
+                )
                 await engine.shutdown()
                 if result.interrupted { throw ExitCode(130) }
             } else {
-                try await chat(tokenizer: tokenizer, interrupts: interrupts)
+                try await chat(
+                    initialImage: image, exportDirectory: model.directory, tokenizer: tokenizer, interrupts: interrupts
+                )
                 await engine.shutdown()
             }
             if interrupts.isTerminating { await interrupts.park() }
@@ -111,37 +124,63 @@ struct Run: AsyncParsableCommand {
         }
     }
 
-    private func chat(tokenizer: OTPrompt, interrupts: RunInterrupts) async throws {
+    private func chat(
+        initialImage: RunImage?, exportDirectory: URL, tokenizer: OTPrompt, interrupts: RunInterrupts
+    ) async throws {
         var messages: [[String: any Sendable]] = []
+        var pendingImage = initialImage
         while true {
             writeOutput("> ")
             guard let line = readLine() else {
                 writeOutput("\n")
                 break
             }
-            if line.trimmingCharacters(in: .whitespacesAndNewlines) == "/bye" { break }
-            if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed == "/bye" { break }
+            if trimmed.isEmpty { continue }
+            let command = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+            if command.first == "/image" {
+                do {
+                    guard command.count == 2 else { throw RunError("Usage: /image FILE") }
+                    guard !raw else { throw RunError("--raw cannot be used with /image") }
+                    pendingImage = try RunImage(String(command[1]), exportDirectory: exportDirectory)
+                } catch {
+                    writeError(oneLine(error) + "\n")
+                }
+                continue
+            }
             messages.append(["role": "user", "content": line])
-            let result = try await answer(line, messages: messages, tokenizer: tokenizer, interrupts: interrupts)
-            if result.interrupted && result.text.isEmpty {
+            let image = pendingImage
+            pendingImage = nil
+            do {
+                let result = try await answer(
+                    line, messages: messages, image: image, tokenizer: tokenizer, interrupts: interrupts
+                )
+                if result.interrupted && result.text.isEmpty {
+                    messages.removeLast()
+                } else {
+                    messages.append(["role": "assistant", "content": result.text])
+                }
+            } catch where image != nil {
                 messages.removeLast()
-            } else {
-                messages.append(["role": "assistant", "content": result.text])
+                writeError(oneLine(error) + "\n")
             }
         }
     }
 
     private func answer(
-        _ input: String, messages: [[String: any Sendable]], tokenizer: OTPrompt,
+        _ input: String, messages: [[String: any Sendable]], image: RunImage?, tokenizer: OTPrompt,
         interrupts: RunInterrupts
     ) async throws -> (text: String, interrupted: Bool) {
-        let chatMessages: [[String: any Sendable]] = messages.isEmpty ? [["role": "user", "content": input]] : messages
+        var chatMessages = messages.isEmpty ? [["role": "user", "content": input]] : messages
+        if image != nil { chatMessages[chatMessages.count - 1] = ImagePrompt.userMessage(input) }
         let rendered = raw ? nil : try tokenizer.renderChatPrompt(chatMessages, thinking: think)
         let text = rendered?.text
             ?? (messages.isEmpty ? input : messages.compactMap { $0["content"] as? String }.joined(separator: "\n"))
         let promptIDs = (raw ? tokenizer.templateBOS : []) + (try tokenizer.encode(text))
         guard !promptIDs.isEmpty else { throw RunError("prompt is empty (no token IDs)") }
-        guard promptIDs.count <= maxSeq else {
+        let pad = try image?.prompt.validate(promptIDs)
+        guard image != nil || promptIDs.count <= maxSeq else {
             throw RunError("prompt has \(promptIDs.count) tokens, exceeding --max-seq \(maxSeq)")
         }
         var output = RunOutput(
@@ -150,7 +189,8 @@ struct Run: AsyncParsableCommand {
         )
         var newIDs: [UInt32] = []
         var done: DoneInfo?
-        guard let stream = interrupts.begin(promptIDs, GenerateParams(maxNew: maxNew, stopIDs: tokenizer.stopIDs.sorted())) else {
+        let params = GenerateParams(maxNew: maxNew, stopIDs: tokenizer.stopIDs.sorted(), image: image?.path)
+        guard let stream = interrupts.begin(promptIDs, params) else {
             await interrupts.park()
         }
         do {
@@ -168,7 +208,12 @@ struct Run: AsyncParsableCommand {
             try output.finish()
             writeOutput("\n")
             if ids {
-                writeOutput("prompt ids: \(promptIDs)\nnew ids: \(newIDs)\n")
+                var displayed = promptIDs
+                // The worker expands the single pad before prefill and returns the expanded length.
+                if let pad, done.nPrompt > promptIDs.count, done.nPrompt <= maxSeq {
+                    displayed.insert(contentsOf: repeatElement(promptIDs[pad], count: done.nPrompt - promptIDs.count), at: pad)
+                }
+                writeOutput("prompt ids: \(displayed)\nnew ids: \(newIDs)\n")
             }
             writeError(summary(done, trace: trace) + "\n")
             return (output.text, interrupted || done.reason == .cancel)
@@ -176,6 +221,16 @@ struct Run: AsyncParsableCommand {
             _ = await interrupts.end()
             throw error
         }
+    }
+}
+
+private struct RunImage {
+    let path: String
+    let prompt: ImagePrompt
+
+    init(_ file: String, exportDirectory: URL) throws {
+        path = URL(fileURLWithPath: (file as NSString).expandingTildeInPath).standardizedFileURL.path
+        prompt = try ImagePrompt(exportDirectory: exportDirectory)
     }
 }
 

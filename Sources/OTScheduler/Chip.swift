@@ -207,7 +207,7 @@ actor Chip {
 
         if resident?.model.reference == model {
             setLifetime(pending.request.lifetime)
-            if failure != nil {
+            if let failure, !(failure is ImageFeatureUnavailable) {
                 do { try await unloadResident() } catch { await shutDownBrokenResident() }
             } else if case .seconds(0) = pending.request.lifetime {
                 do { try await unloadResident() } catch {
@@ -243,7 +243,7 @@ actor Chip {
             let engine = factory(id, request.model.reference)
             let options = LoadOptions(
                 maxSeq: prepared.maxSeq, trace: request.trace, traceMB: request.traceMB,
-                deviceID: id, kernels: request.kernels
+                deviceID: id, kernels: request.kernels, requiresImage: request.params.image != nil
             )
             let started = clock.now
             let info: LoadInfo

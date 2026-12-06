@@ -20,6 +20,7 @@ public struct Server: Sendable {
     }
 
     public func run(on address: ServerAddress) async throws {
+        try ImageFiles(home: store.home).removeLeftovers()
         let router = Router(context: ServerContext.self)
         router.add(middleware: JSONErrors())
         router.get("/api/version") { _, _ in try jsonResponse(["version": "0.1.0"]) }
@@ -51,7 +52,12 @@ public struct Server: Sendable {
     private func generation(
         _ route: GenerationRoute, _ request: Request, _ context: ServerContext
     ) async throws -> Response {
-        let body = try await decodeJSON(GenerationBody.self, from: request, logger: context.logger)
+        let limit = route == .completions ? jsonRequestLimit : ImageInput.requestLimit
+        let buffer = try await request.body.collect(upTo: limit)
+        let body = try decodeJSON(GenerationBody.self, from: buffer, logger: context.logger)
+        if buffer.readableBytes > jsonRequestLimit && !body.hasImages {
+            throw HTTPError(.contentTooLarge)
+        }
         let input = try GenerationInput(
             body, route: route, strictSampling: strictSampling, defaultContextLength: contextLength
         )

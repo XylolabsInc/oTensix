@@ -2,6 +2,7 @@
 import Foundation
 import Hummingbird
 import Logging
+import OTEngine
 import OTScheduler
 import OTStore
 
@@ -61,6 +62,8 @@ struct APIError: LocalizedError {
         switch error {
         case let error as APIError:
             self = error
+        case let error as ImageFeatureUnavailable:
+            self = .badRequest(error.localizedDescription, param: "images")
         case ModelLookupError.notFound(let message):
             self.init(status: .notFound, message: message, param: "model", code: "model_not_found")
         case ModelLookupError.invalid(let message):
@@ -108,8 +111,13 @@ func jsonResponse(_ value: some Encodable, status: HTTPResponse.Status = .ok) th
                     body: .init(byteBuffer: ByteBuffer(bytes: bytes)))
 }
 
+let jsonRequestLimit = 1024 * 1024
+
 func decodeJSON<T: Decodable>(_ type: T.Type, from request: Request, logger: Logger) async throws -> T {
-    let buffer = try await request.body.collect(upTo: 1024 * 1024)
+    try decodeJSON(type, from: await request.body.collect(upTo: jsonRequestLimit), logger: logger)
+}
+
+func decodeJSON<T: Decodable>(_ type: T.Type, from buffer: ByteBuffer, logger: Logger) throws -> T {
     let decoder = JSONDecoder()
     decoder.userInfo[.requestLogger] = logger
     do {

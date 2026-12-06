@@ -33,6 +33,10 @@ public struct Export: Sendable {
 
     public init(directory: URL) throws {
         let config = try ExportConfiguration(at: directory.appendingPathComponent("config.json"))
+        try self.init(directory: directory, config: config)
+    }
+
+    init(directory: URL, config: ExportConfiguration) throws {
         let manifest = try ExportManifest(at: directory.appendingPathComponent("quant4.json"))
         let tensors = try Self.readTensorIndex(in: directory)
 

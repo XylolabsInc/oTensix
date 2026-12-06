@@ -30,6 +30,7 @@ struct GenerationBody: Decodable {
     let model: String
     let prompt: TextPrompt?
     let messages: [InputMessage]?
+    let images: [String]
     let system: String?
     let raw: Bool?
     let think: Bool?
@@ -42,6 +43,8 @@ struct GenerationBody: Decodable {
     let streamOptions: StreamOptions?
     let nonGreedySamplingField: String?
     private let supplied: Set<CodingKeys>
+
+    var hasImages: Bool { !images.isEmpty || messages?.contains { !$0.images.isEmpty } == true }
 
     struct Options: Decodable {
         let numPredict: Int?
@@ -91,7 +94,7 @@ struct GenerationBody: Decodable {
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.requestFields(CodingKeys.self, allowsSampling: true)
-        try fields.reject([.tools, .toolChoice, .functions, .functionCall, .images, .format,
+        try fields.reject([.tools, .toolChoice, .functions, .functionCall, .format,
                            .responseFormat, .logprobs, .topLogprobs, .logitBias])
         if let n = try fields.decodeRequestValue(Int.self, forKey: .n), n > 1 {
             throw APIError.unsupported("n")
@@ -100,6 +103,7 @@ struct GenerationBody: Decodable {
         model = try fields.requireRequestValue(String.self, forKey: .model)
         prompt = try fields.decodeRequestValue(TextPrompt.self, forKey: .prompt)
         messages = try fields.decodeRequestValue([InputMessage].self, forKey: .messages)
+        images = try fields.decodeRequestValue([String].self, forKey: .images) ?? []
         system = try fields.decodeRequestValue(String.self, forKey: .system)
         raw = try fields.decodeRequestValue(Bool.self, forKey: .raw)
         think = try fields.decodeRequestValue(Bool.self, forKey: .think)
@@ -115,7 +119,7 @@ struct GenerationBody: Decodable {
 
     func validate(for route: GenerationRoute) throws {
         var unsupported: [CodingKeys] = route.isChat ? [.prompt, .system] : [.messages]
-        if route != .generate { unsupported.append(.raw) }
+        if route != .generate { unsupported += [.raw, .images] }
         if route.isOpenAI {
             unsupported += [.think, .keepAlive]
             try options?.validateOpenAI()
@@ -162,24 +166,35 @@ struct Stops: Decodable {
 struct InputMessage: Decodable {
     let role: String
     let content: String
+    let images: [ImageInput]
 
-    var templateMessage: ChatMessage { ["role": role, "content": content] }
+    var templateMessage: ChatMessage {
+        images.isEmpty ? ["role": role, "content": content] : ImagePrompt.userMessage(content)
+    }
 
     enum CodingKeys: String, CodingKey {
         case role, content, images, toolCalls = "tool_calls", toolCallID = "tool_call_id", functionCall = "function_call"
     }
 
-    private struct Part: Decodable {
-        let text: String
+    private enum Part: Decodable {
+        case text(String)
+        case image(ImageInput)
+
         enum CodingKeys: String, CodingKey { case type, text, imageURL = "image_url" }
+
+        private struct ImageURL: Decodable {
+            let url: String
+        }
 
         init(from decoder: any Decoder) throws {
             let fields = try decoder.requestFields(CodingKeys.self)
-            try fields.reject([.imageURL])
             let type = try fields.requireRequestValue(String.self, forKey: .type)
+            if type != "image_url" { try fields.reject([.imageURL]) }
             switch type {
-            case "text": text = try fields.requireRequestValue(String.self, forKey: .text)
-            case "image_url", "input_image", "image": throw APIError.unsupported("images (\(type))")
+            case "text": self = .text(try fields.requireRequestValue(String.self, forKey: .text))
+            case "image_url":
+                self = .image(.url(try fields.requireRequestValue(ImageURL.self, forKey: .imageURL).url))
+            case "input_image", "image": throw APIError.unsupported("images (\(type))")
             default: throw APIError.unsupported("content type '\(type)'")
             }
         }
@@ -187,13 +202,29 @@ struct InputMessage: Decodable {
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.requestFields(CodingKeys.self)
-        try fields.reject([.images, .toolCalls, .toolCallID, .functionCall])
+        try fields.reject([.toolCalls, .toolCallID, .functionCall])
         role = try fields.requireRequestValue(String.self, forKey: .role)
         if role == "tool" || role == "function" { throw APIError.unsupported("tools") }
+        var images = (try fields.decodeRequestValue([String].self, forKey: .images) ?? []).map(ImageInput.base64)
         if let text = try? fields.decode(String.self, forKey: .content) {
             content = text
         } else {
-            content = try fields.requireRequestValue([Part].self, forKey: .content).map(\.text).joined()
+            var text = ""
+            if let parts = try fields.decodeRequestValue([Part].self, forKey: .content) {
+                for part in parts {
+                    switch part {
+                    case .text(let value): text += value
+                    case .image(let image): images.append(image)
+                    }
+                }
+            } else if images.isEmpty {
+                throw APIError.badRequest("Missing field 'content'.", param: "content")
+            }
+            content = text
         }
+        guard images.isEmpty || role == "user" else {
+            throw APIError.badRequest("Attach images to a user message.", param: "images")
+        }
+        self.images = images
     }
 }

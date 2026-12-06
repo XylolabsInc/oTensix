@@ -7,8 +7,14 @@ import Synchronization
 actor ServeFakeEngine: Engine {
     private enum GenerationError: Error, CustomStringConvertible {
         case alreadyGenerating
+        case unreadableImage
 
-        var description: String { "the fake engine is already generating" }
+        var description: String {
+            switch self {
+            case .alreadyGenerating: "the fake engine is already generating"
+            case .unreadableImage: "the fake engine could not read the input image"
+            }
+        }
     }
 
     private let generation = Mutex<(id: UUID, task: Task<Void, Never>)?>(nil)
@@ -78,6 +84,11 @@ actor ServeFakeEngine: Engine {
         print("fake start \(Date.now.timeIntervalSince1970) max_new=\(params.maxNew)")
         do {
             try Task.checkCancellation()
+            if let path = params.image {
+                let readable = FileManager.default.isReadableFile(atPath: path)
+                print("fake image \(path) readable=\(readable)")
+                guard readable else { throw GenerationError.unreadableImage }
+            }
             for token in script.prefix(count) {
                 try await Task.sleep(for: .milliseconds(35))
                 output.yield(.token(token))

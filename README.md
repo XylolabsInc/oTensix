@@ -69,6 +69,7 @@ Use `otensix pull hf.co/Xylolabs/<repo>:<folder>` to pull an export by its Hub f
 | Qwen3-8B-Base | `qwen3-base:8b` | worker | Wormhole, Blackhole | shares Qwen3-8B's check |
 | Qwen3-14B | `qwen3:14b` | worker | Wormhole, Blackhole | layers, Blackhole and Wormhole |
 | Qwen3-32B | `qwen3:32b` | worker | Blackhole | layers, Blackhole |
+| Qwen3-VL | `qwen3-vl:4b`, `qwen3-vl:8b` | worker | Blackhole | layers, Blackhole |
 | InternVL3.5-8B | `internvl3.5:8b` | worker | Wormhole, Blackhole | shares Qwen3-8B's check |
 | Cosmos3-Nano | `cosmos3:nano` | worker | Blackhole | layers, Blackhole |
 | Qwen3.5-0.8B | `qwen3.5:0.8b` | worker | Blackhole | full model, Blackhole |

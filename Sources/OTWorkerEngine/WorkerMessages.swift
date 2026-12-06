@@ -17,6 +17,13 @@ public struct WorkerHello: Sendable, Equatable {
     public let tensixRunner: String
     public let ttnn: String
     public let device: DeviceInfo?
+    public let features: [String]
+
+    func requireImage() throws {
+        guard features.contains("image") else {
+            throw ImageFeatureUnavailable(installedVersion: tensixRunner)
+        }
+    }
 }
 
 enum RequestType: String, Codable, Sendable {
@@ -36,13 +43,14 @@ struct WorkerRequest: Codable, Sendable {
     var tokens: [UInt32]?
     var maxNew: Int?
     var stopIDs: [UInt32]?
+    var image: String?
     var text: String?
     var messages: [ChatMessage]?
     var think: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case type, proto, dir, maxSeq = "max_seq", trace, traceMB = "trace_mb", deviceID = "device_id", kernels
-        case id, tokens, maxNew = "max_new", stopIDs = "stop_ids", text, messages, think
+        case id, tokens, maxNew = "max_new", stopIDs = "stop_ids", image, text, messages, think
     }
 }
 
@@ -75,7 +83,7 @@ enum WorkerReply: Decodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case type, proto, tensixRunner = "tensix_runner", ttnn, device, family, maxSeq = "max_seq", seconds
-        case id, token = "t", kind, msg, ids, text
+        case id, token = "t", kind, msg, ids, text, features
     }
 
     init(from decoder: any Decoder) throws {
@@ -92,7 +100,8 @@ enum WorkerReply: Decodable, Sendable {
             }
             self = .hello(WorkerHello(
                 proto: proto, tensixRunner: try fields.decode(String.self, forKey: .tensixRunner),
-                ttnn: try fields.decode(String.self, forKey: .ttnn), device: device
+                ttnn: try fields.decodeIfPresent(String.self, forKey: .ttnn) ?? "unknown", device: device,
+                features: try fields.decodeIfPresent([String].self, forKey: .features) ?? []
             ))
         case .loaded:
             let device = try fields.decode(DeviceInfo.self, forKey: .device)

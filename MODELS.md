@@ -1,7 +1,7 @@
 # Models
 
-Use `otensix pull hf.co/Xylolabs/<repo>:<folder>` to pull an export by its Hub folder. Use tensix-runner
-`11b349c` with the worker for these exports. For Qwen3.5 MoE, pass `--kernels /path/to/tensix-kernels` to
+Use `otensix pull hf.co/Xylolabs/<repo>:<folder>` to pull an export by its Hub folder. `otensix setup` installs the
+tensix-runner commit that serves these exports. For Qwen3.5 MoE, pass `--kernels /path/to/tensix-kernels` to
 `otensix run` or set `TENSIX_KERNELS` when running that command. Qwen4-35B-A3B runs through a Qwen4-capable
 worker configured with `OTENSIX_WORKER_COMMAND` or `worker_command` in `~/.otensix/config.json`.
 

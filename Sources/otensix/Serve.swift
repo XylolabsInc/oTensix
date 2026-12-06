@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 import ArgumentParser
+import Dispatch
 import Foundation
 import Logging
 import OTScheduler
 import OTServer
 import OTStore
 import OTWorkerEngine
+#if canImport(Glibc)
+import Glibc
+#else
+import Darwin
+#endif
 
 struct Serve: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Serve models over HTTP.")
@@ -39,23 +45,99 @@ struct Serve: AsyncParsableCommand {
         }
         let roundedContext = ((configuredContext + 31) / 32) * 32
         let store = ModelStore()
+        let logger = Logger(label: "otensix.serve")
         let workerConfiguration: WorkerConfiguration?
         if fakeEngine {
             workerConfiguration = nil
         } else {
             let configuration = try WorkerConfiguration.resolve(home: store.home)
             let check = try await WorkerCheck.run(configuration: configuration)
-            let logger = Logger(label: "otensix.serve")
             logger.info("\(check.logMessage)")
             workerConfiguration = configuration
         }
         let fake = fakeEngine
-        let scheduler = try Scheduler(deviceIDs: deviceIDs.isEmpty ? [0] : deviceIDs) { _, _ in
+        let scheduler = try Scheduler(deviceIDs: deviceIDs.isEmpty ? [0] : deviceIDs) { chip, _ in
             if fake { return ServeFakeEngine() }
-            return OTWorkerEngine(configuration: workerConfiguration)
+            var workerLogger = Logger(label: "otensix.worker")
+            workerLogger[metadataKey: "chip"] = "\(chip)"
+            return OTWorkerEngine(configuration: workerConfiguration, logger: workerLogger, isolateProcessGroup: true)
         }
-        try await Server(
+        let interrupts = ServeInterrupts(scheduler: scheduler, logger: logger)
+        let server = Server(
             store: store, scheduler: scheduler, strictSampling: strictSampling, contextLength: roundedContext
-        ).run(on: address)
+        )
+        do {
+            try await server.run(on: address, shutdown: interrupts.shutdown)
+        } catch {
+            await interrupts.finish()
+            throw error
+        }
+        await interrupts.finish()
+    }
+}
+
+private final class ServeInterrupts: @unchecked Sendable {
+    private enum State {
+        case listening, shuttingDown, forcing(Task<Void, Never>), finished
+    }
+
+    let shutdown: AsyncStream<Void>
+    private let requestShutdown: AsyncStream<Void>.Continuation
+    private let scheduler: Scheduler
+    private let logger: Logger
+    private let queue: DispatchQueue
+    private let sources: [any DispatchSourceSignal]
+    // Only accessed on queue.
+    private var state = State.listening
+
+    init(scheduler: Scheduler, logger: Logger) {
+        self.scheduler = scheduler
+        self.logger = logger
+        (shutdown, requestShutdown) = AsyncStream.makeStream()
+        let queue = DispatchQueue(label: "otensix.serve.signals")
+        self.queue = queue
+        let signals = [SIGTERM, SIGINT]
+        sources = signals.map { number in
+            signal(number, SIG_IGN)
+            return DispatchSource.makeSignalSource(signal: number, queue: queue)
+        }
+        for (index, number) in signals.enumerated() {
+            sources[index].setEventHandler { [weak self] in
+                guard let self else { return }
+                for _ in 0..<self.sources[index].data { self.receive(number) }
+            }
+            sources[index].resume()
+        }
+    }
+
+    deinit { for source in sources { source.cancel() } }
+
+    private func receive(_ number: Int32) {
+        switch state {
+        case .listening:
+            scheduler.stopAcceptingRequests()
+            state = .shuttingDown
+            logger.info("Server shutdown started.")
+            requestShutdown.yield()
+            requestShutdown.finish()
+        case .shuttingDown:
+            state = .forcing(Task { [scheduler, logger] in
+                await scheduler.forceShutdown()
+                logger.info("Server shutdown complete.")
+                _exit(128 + number)
+            })
+        case .forcing, .finished:
+            break
+        }
+    }
+
+    func finish() async {
+        let force = queue.sync { () -> Task<Void, Never>? in
+            if case .forcing(let task) = state { return task }
+            if case .shuttingDown = state { logger.info("Server shutdown complete.") }
+            state = .finished
+            return nil
+        }
+        await force?.value
     }
 }

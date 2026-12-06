@@ -2,14 +2,6 @@
 // Copyright 2026 Xylolabs
 import Foundation
 import OTEngine
-import Synchronization
-
-private final class CancellationFlag: Sendable {
-    private let state = Mutex(false)
-
-    func cancel() { state.withLock { $0 = true } }
-    var isCanceled: Bool { state.withLock { $0 } }
-}
 
 actor Chip {
     struct RoutingState: Sendable {
@@ -21,7 +13,6 @@ actor Chip {
     }
 
     private struct Resident {
-        let engine: any Engine
         var model: SchedulerModel
         let maxSeq: Int
         let trace: Bool
@@ -57,6 +48,7 @@ actor Chip {
         let id: UUID
         var model: ModelRef?
         var canceled = false
+        var task: Task<Void, Never>?
         var generation: Task<Void, any Error>?
         var forecast: Task<ForecastResult, any Error>?
     }
@@ -66,20 +58,27 @@ actor Chip {
     private let id: Int
     private let factory: Scheduler.EngineFactory
     private let contextLimits: ModelContextLimits
+    private let shutdownRequested: CancellationFlag
     private let clock = ContinuousClock()
+    private var engine: (any Engine)?
+    private var closingEngines: [UUID: (engine: any Engine, task: Task<Void, Never>)] = [:]
     private var resident: Resident?
     private var failedLoad: (model: ModelRef, error: any Error)?
-    private var shuttingDown = false
+    private var closingBrokenResident = false
     private var queue: [Work] = []
     private var active: Active?
     private var timer: Task<Void, Never>?
     private var timerID: UUID?
     private var expiryRetry: (index: Int, deadline: ContinuousClock.Instant)?
 
-    init(id: Int, factory: @escaping Scheduler.EngineFactory, contextLimits: ModelContextLimits) {
+    init(
+        id: Int, factory: @escaping Scheduler.EngineFactory, contextLimits: ModelContextLimits,
+        shutdownRequested: CancellationFlag
+    ) {
         self.id = id
         self.factory = factory
         self.contextLimits = contextLimits
+        self.shutdownRequested = shutdownRequested
     }
 
     deinit { timer?.cancel() }
@@ -88,8 +87,8 @@ actor Chip {
         RoutingState(
             model: resident?.model.reference,
             requestedModel: active?.model,
-            idle: active == nil && queue.isEmpty && failedLoad == nil && !shuttingDown,
-            broken: failedLoad != nil || shuttingDown,
+            idle: active == nil && queue.isEmpty && failedLoad == nil && !closingBrokenResident,
+            broken: failedLoad != nil || closingBrokenResident,
             queued: queue.reduce(0) { count, work in
                 switch work {
                 case .request, .forecast: return count + 1
@@ -109,6 +108,10 @@ actor Chip {
 
     func enqueue(_ request: PreparedRequest) -> AsyncThrowingStream<SchedulerEvent, any Error> {
         let (stream, continuation) = AsyncThrowingStream<SchedulerEvent, any Error>.makeStream()
+        guard !shutdownRequested.isCanceled else {
+            continuation.finish(throwing: SchedulerError.shuttingDown)
+            return stream
+        }
         let requestID = UUID()
         let cancellation = CancellationFlag()
         continuation.onTermination = { [weak self] termination in
@@ -128,6 +131,10 @@ actor Chip {
 
     func enqueueForecast(_ request: PreparedForecast) -> AsyncThrowingStream<ForecastResult, any Error> {
         let (stream, continuation) = AsyncThrowingStream<ForecastResult, any Error>.makeStream()
+        guard !shutdownRequested.isCanceled else {
+            continuation.finish(throwing: SchedulerError.shuttingDown)
+            return stream
+        }
         let requestID = UUID()
         let cancellation = CancellationFlag()
         continuation.onTermination = { [weak self] termination in
@@ -146,10 +153,42 @@ actor Chip {
     }
 
     func unload(_ model: String) async throws {
+        guard !shutdownRequested.isCanceled else { throw SchedulerError.shuttingDown }
         try await withCheckedThrowingContinuation { continuation in
             cancelTimer()
             queue.append(.unload(model, continuation))
             startNext()
+        }
+    }
+
+    func shutdown() async {
+        cancelTimer()
+        let queued = queue
+        queue.removeAll()
+        for work in queued {
+            let error = SchedulerError.shuttingDown
+            switch work {
+            case .request(let pending): pending.continuation.finish(throwing: error)
+            case .forecast(let pending): pending.continuation.finish(throwing: error)
+            case .unload(_, let continuation): continuation.resume(throwing: error)
+            }
+        }
+        let running = active?.task
+        active?.canceled = true
+        running?.cancel()
+        active?.generation?.cancel()
+        active?.forecast?.cancel()
+        closeEngine()
+        let closing = closingEngines.values.map(\.task)
+        await running?.value
+        for task in closing { await task.value }
+    }
+
+    func forceShutdown() async {
+        var engines = closingEngines.values.map(\.engine)
+        if let engine { engines.append(engine) }
+        await withTaskGroup(of: Void.self) { group in
+            for engine in engines { group.addTask { await engine.forceShutdown() } }
         }
     }
 
@@ -175,7 +214,7 @@ actor Chip {
     }
 
     private func startNext() {
-        guard active == nil else { return }
+        guard active == nil, !shutdownRequested.isCanceled else { return }
         while !queue.isEmpty {
             cancelTimer()
             let work = queue.removeFirst()
@@ -195,11 +234,11 @@ actor Chip {
             updatePositions()
             switch work {
             case .request(let pending):
-                Task { await run(pending) }
+                active?.task = Task { await run(pending) }
             case .forecast(let pending):
-                Task { await runForecast(pending) }
+                active?.task = Task { await runForecast(pending) }
             case .unload(let model, let continuation):
-                Task { await runUnload(model, continuation) }
+                active?.task = Task { await runUnload(model, continuation) }
             }
             return
         }
@@ -231,6 +270,10 @@ actor Chip {
             startNext()
         }
         guard !pending.cancellation.isCanceled else { return }
+        guard !shutdownRequested.isCanceled else {
+            pending.continuation.finish(throwing: SchedulerError.cancelledByShutdown)
+            return
+        }
         let model = pending.request.request.model.reference
         if let maximum = contextLimits.maximum(for: model), pending.request.maxSeq > maximum {
             pending.continuation.finish(throwing: SchedulerError.insufficientMaxSeq(
@@ -241,9 +284,11 @@ actor Chip {
         var failure: (any Error)?
         do {
             try await prepare(pending)
-            if active?.canceled == false, !pending.cancellation.isCanceled, let engine = resident?.engine {
+            if !shutdownRequested.isCanceled, active?.canceled == false, !pending.cancellation.isCanceled,
+               let engine {
                 let request = pending.request.request
                 let generation = Task {
+                    try Task.checkCancellation()
                     for try await event in engine.generate(request.ids, request.params) {
                         if Task.isCancelled { break }
                         pending.continuation.yield(.engine(event))
@@ -257,7 +302,7 @@ actor Chip {
             failure = error
         }
 
-        if resident?.model.reference == model {
+        if !shutdownRequested.isCanceled, resident?.model.reference == model {
             setLifetime(pending.request.lifetime)
             if let failure, !(failure is ImageFeatureUnavailable) {
                 do { try await unloadResident() } catch { await shutDownBrokenResident() }
@@ -268,7 +313,9 @@ actor Chip {
                 }
             }
         }
-        if let failure {
+        if shutdownRequested.isCanceled {
+            pending.continuation.finish(throwing: SchedulerError.cancelledByShutdown)
+        } else if let failure {
             pending.continuation.finish(throwing: failure)
         } else {
             pending.continuation.finish()
@@ -284,12 +331,17 @@ actor Chip {
             pending.continuation.finish(throwing: CancellationError())
             return
         }
+        guard !shutdownRequested.isCanceled else {
+            pending.continuation.finish(throwing: SchedulerError.cancelledByShutdown)
+            return
+        }
         let model = pending.request.request.model.reference
         var result: ForecastResult?
         var failure: (any Error)?
         do {
             try await prepareForecast(pending)
-            if active?.canceled == false, !pending.cancellation.isCanceled, let engine = resident?.engine {
+            if !shutdownRequested.isCanceled, active?.canceled == false, !pending.cancellation.isCanceled,
+               let engine {
                 let request = pending.request.request
                 let work = Task { try await engine.forecast(request.params) }
                 active?.forecast = work
@@ -302,7 +354,7 @@ actor Chip {
             failure = error
         }
 
-        if resident?.model.reference == model {
+        if !shutdownRequested.isCanceled, resident?.model.reference == model {
             setLifetime(pending.request.lifetime)
             if let failure, !(failure is CancellationError), !(failure is ForecastFeatureUnavailable) {
                 do { try await unloadResident() } catch { await shutDownBrokenResident() }
@@ -313,7 +365,9 @@ actor Chip {
                 }
             }
         }
-        if let failure {
+        if shutdownRequested.isCanceled {
+            pending.continuation.finish(throwing: SchedulerError.cancelledByShutdown)
+        } else if let failure {
             pending.continuation.finish(throwing: failure)
         } else if let result {
             pending.continuation.yield(result)
@@ -338,9 +392,10 @@ actor Chip {
                 throw error
             }
         }
-        if active?.canceled == true || pending.cancellation.isCanceled { return }
+        if shutdownRequested.isCanceled || active?.canceled == true || pending.cancellation.isCanceled { return }
         if resident == nil {
             let engine = factory(id, request.model.reference)
+            self.engine = engine
             let options = LoadOptions(
                 maxSeq: prepared.maxSeq, trace: request.trace, traceMB: request.traceMB,
                 deviceID: id, kernels: request.kernels, requiresImage: request.params.image != nil
@@ -357,10 +412,11 @@ actor Chip {
                 await cleanUpFailedLoad(request.model.reference, engine: engine, loadError: error)
                 throw error
             }
+            guard !shutdownRequested.isCanceled else { return }
             let elapsed = started.duration(to: clock.now).components
             let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
             resident = Resident(
-                engine: engine, model: request.model, maxSeq: info.maxSeq, trace: request.trace,
+                model: request.model, maxSeq: info.maxSeq, trace: request.trace,
                 traceMB: request.traceMB, kernels: request.kernels, isForecast: false
             )
             setLifetime(prepared.lifetime)
@@ -383,9 +439,10 @@ actor Chip {
                 throw error
             }
         }
-        if active?.canceled == true || pending.cancellation.isCanceled { return }
+        if shutdownRequested.isCanceled || active?.canceled == true || pending.cancellation.isCanceled { return }
         if resident == nil {
             let engine = factory(id, request.model.reference)
+            self.engine = engine
             let options = LoadOptions(
                 maxSeq: ForecastLimits.maxSeriesLength, trace: false, traceMB: 0,
                 deviceID: id, kernels: false, requiresForecast: true
@@ -397,8 +454,9 @@ actor Chip {
                 await cleanUpFailedLoad(request.model.reference, engine: engine, loadError: error)
                 throw error
             }
+            guard !shutdownRequested.isCanceled else { return }
             resident = Resident(
-                engine: engine, model: request.model, maxSeq: info.maxSeq, trace: false,
+                model: request.model, maxSeq: info.maxSeq, trace: false,
                 traceMB: 0, kernels: false, isForecast: true
             )
             setLifetime(prepared.lifetime)
@@ -410,6 +468,7 @@ actor Chip {
 
     private func runUnload(_ model: String, _ continuation: CheckedContinuation<Void, any Error>) async {
         do {
+            guard !shutdownRequested.isCanceled else { throw SchedulerError.cancelledByShutdown }
             if resident?.model.reference.name == model {
                 do {
                     try await unloadResident()
@@ -430,16 +489,21 @@ actor Chip {
     }
 
     private func cleanUpFailedLoad(_ model: ModelRef, engine: any Engine, loadError: any Error) async {
+        guard !shutdownRequested.isCanceled else { return }
         failedLoad = (model, loadError)
         do {
             try await engine.unload()
+            closeEngine()
             failedLoad = nil
         } catch {
+            guard !shutdownRequested.isCanceled else { return }
             failedLoad = (model, error)
             // Keep the chip unavailable until shutdown confirms the old engine has stopped.
-            Task { [weak self] in
-                await engine.shutdown()
-                await self?.finishFailedLoad()
+            if let closing = closeEngine() {
+                Task { [weak self] in
+                    await closing.value
+                    await self?.finishFailedLoad()
+                }
             }
         }
     }
@@ -449,25 +513,43 @@ actor Chip {
     }
 
     private func unloadResident(retryImmediately: Bool = true) async throws {
-        guard let resident else { return }
+        guard !shutdownRequested.isCanceled else { throw SchedulerError.cancelledByShutdown }
+        guard resident != nil, let engine else { return }
         do {
-            try await resident.engine.unload()
+            try await engine.unload()
         } catch {
             // A timeout may have killed the worker while this unload was waiting.
-            guard retryImmediately, (try? await resident.engine.unload()) != nil else { throw error }
+            guard !shutdownRequested.isCanceled, retryImmediately, (try? await engine.unload()) != nil else {
+                throw error
+            }
         }
-        self.resident = nil
-        expiryRetry = nil
+        closeEngine()
     }
 
     private func shutDownBrokenResident() async {
-        guard let resident else { return }
-        shuttingDown = true
-        self.resident = nil
-        expiryRetry = nil
-        await resident.engine.shutdown()
-        shuttingDown = false
+        guard !shutdownRequested.isCanceled else { return }
+        closingBrokenResident = true
+        await closeEngine()?.value
+        closingBrokenResident = false
     }
+
+    @discardableResult
+    private func closeEngine() -> Task<Void, Never>? {
+        guard let engine else { return nil }
+        self.engine = nil
+        resident = nil
+        expiryRetry = nil
+        // Keep the engine reachable for a forced shutdown until its process or device is gone.
+        let closingID = UUID()
+        let task = Task { [weak self] in
+            await engine.shutdown()
+            await self?.didCloseEngine(closingID)
+        }
+        closingEngines[closingID] = (engine, task)
+        return task
+    }
+
+    private func didCloseEngine(_ closingID: UUID) { closingEngines.removeValue(forKey: closingID) }
 
     private func setLifetime(_ lifetime: Lifetime) {
         expiryRetry = nil
@@ -501,11 +583,11 @@ actor Chip {
     }
 
     private func expire(_ token: UUID) {
-        guard timerID == token, active == nil, queue.isEmpty else { return }
+        guard timerID == token, active == nil, queue.isEmpty, !shutdownRequested.isCanceled else { return }
         timer = nil
         timerID = nil
         active = Active(id: UUID())
-        Task {
+        active?.task = Task {
             do { try await unloadResident(retryImmediately: false) } catch { delayExpiry() }
             active = nil
             startNext()

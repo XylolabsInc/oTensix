@@ -49,6 +49,13 @@ struct APIError: LocalizedError {
     }
 
     init(_ error: any Error, logger: Logger) {
+        switch error {
+        case SchedulerError.shuttingDown, SchedulerError.cancelledByShutdown:
+            self.init(status: .serviceUnavailable, message: String(describing: error))
+            return
+        default:
+            break
+        }
         let mapped = Self(error)
         if mapped.status.code >= 500 {
             logger.error("Request failed: \(String(reflecting: error))")
@@ -83,10 +90,13 @@ struct APIError: LocalizedError {
 }
 
 struct JSONErrors: RouterMiddleware {
+    let scheduler: Scheduler
+
     func handle(
         _ request: Request, context: ServerContext, next: (Request, ServerContext) async throws -> Response
     ) async throws -> Response {
         do {
+            guard !scheduler.isShuttingDown else { throw SchedulerError.shuttingDown }
             return try await next(request, context)
         } catch is CancellationError {
             throw CancellationError()

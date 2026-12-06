@@ -516,6 +516,8 @@ public actor OTWorkerEngine: Engine {
     public func shutdown() async {
         if !closing {
             closing = true
+            helloTimer?.cancel()
+            helloTimer = nil
             cancellationTimer?.cancel()
             cancellationTimer = nil
             if let active = generation, !active.cancelSent { sendCancel(id: active.id) }
@@ -524,6 +526,17 @@ public actor OTWorkerEngine: Engine {
             process?.closeInput()
             watchExit()
         }
+        await process?.task.value
+    }
+
+    public func forceShutdown() async {
+        closing = true
+        if isolateProcessGroup {
+            processGroup.killGroup(waitForLaunch: false)
+        } else {
+            process?.terminate(immediately: true)
+        }
+        process?.closeInput()
         await process?.task.value
     }
 
@@ -585,6 +598,7 @@ public actor OTWorkerEngine: Engine {
     }
 
     private func processExited(_ result: Result<String, any Error>) {
+        if case .success(let status) = result { logger.info("Worker exit status: \(status).") }
         process = nil
         if case .waiting(let timer) = exitingWorker { timer.cancel() }
         exitingWorker = nil

@@ -19,6 +19,12 @@ public protocol Engine: Sendable {
     func unload() async throws
     /// Stops the engine and waits for it to release the device.
     func shutdown() async
+    /// Stops the engine immediately when possible and waits for it to release the device.
+    func forceShutdown() async
+}
+
+extension Engine {
+    public func forceShutdown() async { await shutdown() }
 }
 
 public struct ModelRef: Sendable, Hashable {

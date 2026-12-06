@@ -2,6 +2,7 @@
 import Hummingbird
 import OTScheduler
 import OTStore
+import ServiceLifecycle
 
 public struct Server: Sendable {
     let store: ModelStore
@@ -19,10 +20,10 @@ public struct Server: Sendable {
         self.contextLength = contextLength
     }
 
-    public func run(on address: ServerAddress) async throws {
+    public func run(on address: ServerAddress, shutdown: AsyncStream<Void>) async throws {
         try ImageFiles(home: store.home).removeLeftovers()
         let router = Router(context: ServerContext.self)
-        router.add(middleware: JSONErrors())
+        router.add(middleware: JSONErrors(scheduler: scheduler))
         router.get("/api/version") { _, _ in try jsonResponse(["version": "0.1.0"]) }
         router.get("/api/tags") { _, _ in try await tags() }
         router.get("/api/ps") { _, _ in try await processes() }
@@ -47,7 +48,22 @@ public struct Server: Sendable {
             server: .http1(configuration: .init(additionalChannelHandlers: [DisconnectHandler()])),
             configuration: .init(address: .hostname(address.host, port: address.port), serverName: "otensix")
         )
-        try await app.runService()
+        let services = ServiceGroup(services: [app], logger: app.logger)
+        let shutdownTask = Task {
+            var signals = shutdown.makeAsyncIterator()
+            if await signals.next() != nil {
+                await services.triggerGracefulShutdown()
+                await scheduler.shutdown()
+            }
+        }
+        defer { shutdownTask.cancel() }
+        do {
+            try await services.run()
+        } catch {
+            await scheduler.shutdown()
+            throw error
+        }
+        await scheduler.shutdown()
     }
 
     private func generation(

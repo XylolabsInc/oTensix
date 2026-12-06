@@ -24,6 +24,7 @@ final class WorkerProcessGroup: @unchecked Sendable {
     func set(_ processID: pid_t) {
         condition.lock()
         state = .running(processID)
+        if killRequested, processID > 0 { _ = kill(-processID, SIGKILL) }
         condition.broadcast()
         condition.unlock()
     }
@@ -42,11 +43,15 @@ final class WorkerProcessGroup: @unchecked Sendable {
         condition.unlock()
     }
 
-    func killGroup() {
+    func killGroup(waitForLaunch: Bool = true) {
         condition.lock()
         defer { condition.unlock() }
         killRequested = true
-        while case .starting = state { condition.wait() }
-        if case .running(let processID) = state, processID > 0 { _ = kill(-processID, SIGKILL) }
+        if case .running(let processID) = state, processID > 0 {
+            _ = kill(-processID, SIGKILL)
+        } else if waitForLaunch {
+            // A launch already in progress delivers the signal from set(_:).
+            while case .starting = state { condition.wait() }
+        }
     }
 }

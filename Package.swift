@@ -17,6 +17,7 @@ let package = Package(
         // 4.x, not 5.x: swift-transformers 1.4.0 accepts swift-crypto 3.0.0 up to (not including) 5.0.0.
         .package(url: "https://github.com/apple/swift-crypto.git", exact: "4.5.2"),
         .package(url: "https://github.com/hummingbird-project/hummingbird.git", exact: "2.29.0"),
+        .package(url: "https://github.com/swift-server/swift-service-lifecycle.git", exact: "2.13.0"),
         .package(url: "https://github.com/swiftlang/swift-subprocess.git", exact: "1.0.2"),
         .package(url: "https://github.com/apple/swift-log.git", exact: "1.17.2"),
         .package(url: "https://github.com/huggingface/swift-transformers.git", exact: "1.4.0"),
@@ -68,6 +69,7 @@ let package = Package(
             name: "OTServer",
             dependencies: [
                 .product(name: "Hummingbird", package: "hummingbird"),
+                .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
                 "OTStore", "OTPrompt", "OTEngine", "OTScheduler",
             ]
         ),

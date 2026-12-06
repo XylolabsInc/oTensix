@@ -76,6 +76,8 @@ public enum SchedulerError: Error, Sendable, Equatable, CustomStringConvertible 
     case invalidNumCtx(Int)
     case invalidKeepAlive(String)
     case insufficientMaxSeq(requested: Int, actual: Int)
+    case shuttingDown
+    case cancelledByShutdown
 
     public var description: String {
         switch self {
@@ -85,14 +87,24 @@ public enum SchedulerError: Error, Sendable, Equatable, CustomStringConvertible 
         case .invalidKeepAlive(let value): "invalid keep_alive: \(value)"
         case .insufficientMaxSeq(let requested, let actual):
             "engine loaded max_seq \(actual), requested at least \(requested)"
+        case .shuttingDown: "server is shutting down"
+        case .cancelledByShutdown: "request canceled"
         }
     }
+}
+
+final class CancellationFlag: Sendable {
+    private let state = Mutex(false)
+
+    func cancel() { state.withLock { $0 = true } }
+    var isCanceled: Bool { state.withLock { $0 } }
 }
 
 public actor Scheduler {
     public typealias EngineFactory = @Sendable (Int, ModelRef) -> any Engine
 
     private let chips: [Chip]
+    private let shutdownRequested: CancellationFlag
     private var routing = false
     private var routingWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -103,12 +115,35 @@ public actor Scheduler {
             throw SchedulerError.duplicateDevice(id)
         }
         let contextLimits = ModelContextLimits()
-        self.chips = deviceIDs.map { Chip(id: $0, factory: engineFactory, contextLimits: contextLimits) }
+        let shutdownRequested = CancellationFlag()
+        self.shutdownRequested = shutdownRequested
+        self.chips = deviceIDs.map {
+            Chip(id: $0, factory: engineFactory, contextLimits: contextLimits, shutdownRequested: shutdownRequested)
+        }
+    }
+
+    public nonisolated var isShuttingDown: Bool { shutdownRequested.isCanceled }
+
+    public nonisolated func stopAcceptingRequests() { shutdownRequested.cancel() }
+
+    public func shutdown() async {
+        stopAcceptingRequests()
+        await withTaskGroup(of: Void.self) { group in
+            for chip in chips { group.addTask { await chip.shutdown() } }
+        }
+    }
+
+    public func forceShutdown() async {
+        stopAcceptingRequests()
+        await withTaskGroup(of: Void.self) { group in
+            for chip in chips { group.addTask { await chip.forceShutdown() } }
+        }
     }
 
     public func submit(_ request: SchedulerRequest) async -> AsyncThrowingStream<SchedulerEvent, any Error> {
         let prepared: PreparedRequest
         do {
+            guard !isShuttingDown else { throw SchedulerError.shuttingDown }
             prepared = try PreparedRequest(request)
         } catch {
             return AsyncThrowingStream { $0.finish(throwing: error) }
@@ -116,6 +151,9 @@ public actor Scheduler {
 
         await acquireRouting()
         defer { releaseRouting() }
+        guard !isShuttingDown else {
+            return AsyncThrowingStream { $0.finish(throwing: SchedulerError.shuttingDown) }
+        }
         guard let chip = await pickChip(for: request.model.reference) else {
             return AsyncThrowingStream { $0.finish(throwing: CancellationError()) }
         }
@@ -123,11 +161,13 @@ public actor Scheduler {
     }
 
     public func forecast(_ request: SchedulerForecastRequest) async throws -> ForecastResult {
+        guard !isShuttingDown else { throw SchedulerError.shuttingDown }
         let prepared = try PreparedForecast(request)
         let stream: AsyncThrowingStream<ForecastResult, any Error>
         await acquireRouting()
         do {
             defer { releaseRouting() }
+            guard !isShuttingDown else { throw SchedulerError.shuttingDown }
             guard let chip = await pickChip(for: request.model.reference) else {
                 throw CancellationError()
             }
@@ -155,6 +195,7 @@ public actor Scheduler {
 
     /// Waits for earlier requests on each chip before unloading the named model.
     public func unload(_ model: String) async throws {
+        guard !isShuttingDown else { throw SchedulerError.shuttingDown }
         try await withThrowingTaskGroup(of: Void.self) { group in
             for chip in chips {
                 group.addTask { try await chip.unload(model) }

@@ -52,8 +52,10 @@ struct PromptTemplate: Sendable {
             jinja = nil
         }
         source = try selectChatTemplate(jinja: jinja, tokenizerConfig: data).map {
-            $0.replacingOccurrences(of: "\r\n", with: "\n")
-                .replacingOccurrences(of: "\r", with: "\n")
+            Self.rewriteCallLoopVariable(
+                $0.replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+            )
         }
         bosToken = tokens.bosToken?.content ?? ""
         eosToken = tokens.eosToken?.content ?? ""
@@ -86,5 +88,124 @@ struct PromptTemplate: Sendable {
             return false
         }
         return text.range(of: "</think>", options: .literal, range: open.upperBound..<text.endIndex) == nil
+    }
+
+    /// swift-jinja lexes `call` as a keyword token, so `{% for call in ... %}` fails to parse.
+    /// Rename the loop variable to `_call` inside any `for call in ... endfor` block.
+    static func rewriteCallLoopVariable(_ template: String) -> String {
+        guard template.contains("for call in") else { return template }
+        var out = ""
+        out.reserveCapacity(template.count + 32)
+        var i = template.startIndex
+        var callLoopDepths: [Int] = []
+        var forDepth = 0
+
+        while i < template.endIndex {
+            let nextStmt = template.range(of: "{%", range: i..<template.endIndex)
+            let nextExpr = template.range(of: "{{", range: i..<template.endIndex)
+            let tagStart: Range<String.Index>?
+            let isStatement: Bool
+            switch (nextStmt, nextExpr) {
+            case (let s?, let e?):
+                if s.lowerBound <= e.lowerBound {
+                    tagStart = s; isStatement = true
+                } else {
+                    tagStart = e; isStatement = false
+                }
+            case (let s?, nil):
+                tagStart = s; isStatement = true
+            case (nil, let e?):
+                tagStart = e; isStatement = false
+            case (nil, nil):
+                tagStart = nil; isStatement = false
+            }
+
+            guard let start = tagStart else {
+                out.append(contentsOf: template[i...])
+                break
+            }
+            out.append(contentsOf: template[i..<start.lowerBound])
+            let closeDelim = isStatement ? "%}" : "}}"
+            guard let end = template.range(of: closeDelim, range: start.upperBound..<template.endIndex) else {
+                out.append(contentsOf: template[start.lowerBound...])
+                break
+            }
+
+            var tag = String(template[start.lowerBound..<end.upperBound])
+            if isStatement {
+                let inner = trimmedTagInner(tag)
+                if inner.hasPrefix("for ") {
+                    forDepth += 1
+                    if inner.hasPrefix("for call in ") || inner.hasPrefix("for call in\t") || inner.hasPrefix("for call in\n") {
+                        callLoopDepths.append(forDepth)
+                    }
+                }
+                if !callLoopDepths.isEmpty {
+                    tag = replaceIdentifier(in: tag, from: "call", to: "_call")
+                }
+                if inner == "endfor" || inner.hasPrefix("endfor ") {
+                    if callLoopDepths.last == forDepth {
+                        callLoopDepths.removeLast()
+                    }
+                    forDepth = max(0, forDepth - 1)
+                }
+            } else if !callLoopDepths.isEmpty {
+                tag = replaceIdentifier(in: tag, from: "call", to: "_call")
+            }
+            out.append(contentsOf: tag)
+            i = end.upperBound
+        }
+        return out
+    }
+
+    private static func trimmedTagInner(_ tag: String) -> String {
+        var s = tag.dropFirst(2).dropLast(2)
+        if s.first == "-" || s.first == "+" { s = s.dropFirst() }
+        if s.last == "-" || s.last == "+" { s = s.dropLast() }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func replaceIdentifier(in tag: String, from target: String, to replacement: String) -> String {
+        let chars = Array(tag)
+        let targetChars = Array(target)
+        var out = ""
+        out.reserveCapacity(tag.count + 8)
+        var idx = 0
+        var quote: Character? = nil
+
+        while idx < chars.count {
+            let c = chars[idx]
+            if let q = quote {
+                out.append(c)
+                if c == "\\" && idx + 1 < chars.count {
+                    idx += 1
+                    out.append(chars[idx])
+                } else if c == q {
+                    quote = nil
+                }
+                idx += 1
+                continue
+            }
+            if c == "'" || c == "\"" {
+                quote = c
+                out.append(c)
+                idx += 1
+                continue
+            }
+            if idx + targetChars.count <= chars.count && Array(chars[idx..<(idx + targetChars.count)]) == targetChars {
+                let prev = idx > 0 ? chars[idx - 1] : nil
+                let next = idx + targetChars.count < chars.count ? chars[idx + targetChars.count] : nil
+                let prevIsIdentOrDot = prev.map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." } ?? false
+                let nextIsIdent = next.map { $0.isLetter || $0.isNumber || $0 == "_" } ?? false
+                if !prevIsIdentOrDot && !nextIsIdent {
+                    out.append(contentsOf: replacement)
+                    idx += targetChars.count
+                    continue
+                }
+            }
+            out.append(c)
+            idx += 1
+        }
+        return out
     }
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Xylolabs
+import Foundation
 import OTEngine
 
 public struct ChatMessage: Sendable, Equatable, Codable {
@@ -64,6 +65,7 @@ struct WorkerRequest: Codable, Sendable {
 
 enum ReplyType: String, Decodable, Sendable {
     case hello, loaded, token, done, forecastResult = "forecast_result", error, encoded, rendered, unloaded
+    case released, status
 }
 
 enum WorkerReply: Decodable, Sendable {
@@ -76,6 +78,8 @@ enum WorkerReply: Decodable, Sendable {
     case encoded([UInt32])
     case rendered(String)
     case unloaded
+    case released(String)
+    case status(String)
 
     var type: ReplyType {
         switch self {
@@ -88,12 +92,14 @@ enum WorkerReply: Decodable, Sendable {
         case .encoded: .encoded
         case .rendered: .rendered
         case .unloaded: .unloaded
+        case .released: .released
+        case .status: .status
         }
     }
 
     private enum CodingKeys: String, CodingKey {
         case type, proto, tensixRunner = "tensix_runner", ttnn, device, family, maxSeq = "max_seq", seconds
-        case id, token = "t", kind, msg, ids, text, features, levels, quantiles, mean
+        case id, token = "t", kind, msg, ids, text, features, levels, quantiles, mean, reason, detail
     }
 
     init(from decoder: any Decoder) throws {
@@ -160,6 +166,17 @@ enum WorkerReply: Decodable, Sendable {
             self = .rendered(try fields.decode(String.self, forKey: .text))
         case .unloaded:
             self = .unloaded
+        case .released:
+            self = .released(Self.oneLine(try fields.decode(String.self, forKey: .reason)))
+        case .status:
+            self = .status(Self.oneLine(try fields.decode(String.self, forKey: .detail)))
         }
+    }
+
+    private static func oneLine(_ value: String) -> String {
+        let scalars = value.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0)
+        }
+        return String(String.UnicodeScalarView(scalars)).prefix(200).description
     }
 }

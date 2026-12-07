@@ -57,6 +57,8 @@ public struct SchedulerForecastRequest: Sendable {
 public enum SchedulerEvent: Sendable, Equatable {
     /// Positions start at one and can change when another queued request is canceled.
     case queued(position: Int)
+    case reloading
+    case loadStatus(String)
     case loaded(LoadInfo, seconds: Double)
     case engine(TokenEvent)
 }
@@ -70,12 +72,34 @@ public struct ModelSnapshot: Sendable, Equatable {
     public let expiresAt: Date?
 }
 
+public struct LoadingSnapshot: Sendable, Equatable {
+    public let model: String
+    public let chip: Int
+    public let since: Date
+    public let reload: Bool
+    public var detail: String?
+}
+
+public struct ReleasedSnapshot: Sendable, Equatable {
+    public let model: String
+    public let chip: Int
+    public let releasedAt: Date
+    public let reason: String
+}
+
+public struct SchedulerSnapshot: Sendable {
+    public var models: [ModelSnapshot] = []
+    public var loading: [LoadingSnapshot] = []
+    public var released: [ReleasedSnapshot] = []
+}
+
 public enum SchedulerError: Error, Sendable, Equatable, CustomStringConvertible {
     case noDevices
     case duplicateDevice(Int)
     case invalidNumCtx(Int)
     case invalidKeepAlive(String)
     case insufficientMaxSeq(requested: Int, actual: Int)
+    case tooManyReleases(String)
     case shuttingDown
     case cancelledByShutdown
 
@@ -87,6 +111,7 @@ public enum SchedulerError: Error, Sendable, Equatable, CustomStringConvertible 
         case .invalidKeepAlive(let value): "invalid keep_alive: \(value)"
         case .insufficientMaxSeq(let requested, let actual):
             "engine loaded max_seq \(actual), requested at least \(requested)"
+        case .tooManyReleases(let model): "model \(model) was released repeatedly; reload limit of 2 reached"
         case .shuttingDown: "server is shutting down"
         case .cancelledByShutdown: "request canceled"
         }
@@ -187,7 +212,9 @@ public actor Scheduler {
         if Task.isCancelled { return nil }
         let healthy = states.indices.filter { !states[$0].broken }
         let indices = healthy.isEmpty ? Array(states.indices) : healthy
-        let index = indices.first(where: { states[$0].model == model || states[$0].requestedModel == model })
+        let index = indices.first(where: { states[$0].model == model })
+            ?? indices.first(where: { states[$0].releasedModel == model })
+            ?? indices.first(where: { states[$0].requestedModel == model })
             ?? indices.first(where: { states[$0].idle })
             ?? indices.min(by: { states[$0].queued < states[$1].queued })!
         return chips[index]
@@ -205,9 +232,16 @@ public actor Scheduler {
     }
 
     public func ps() async -> [ModelSnapshot] {
-        var result: [ModelSnapshot] = []
+        await snapshot().models
+    }
+
+    public func snapshot() async -> SchedulerSnapshot {
+        var result = SchedulerSnapshot()
         for chip in chips {
-            if let process = await chip.snapshot() { result.append(process) }
+            let state = await chip.snapshot()
+            if let model = state.model { result.models.append(model) }
+            if let loading = state.loading { result.loading.append(loading) }
+            if let released = state.released { result.released.append(released) }
         }
         return result
     }

@@ -53,6 +53,9 @@ struct APIError: LocalizedError {
         case SchedulerError.shuttingDown, SchedulerError.cancelledByShutdown:
             self.init(status: .serviceUnavailable, message: String(describing: error))
             return
+        case SchedulerError.tooManyReleases:
+            self.init(status: .serviceUnavailable, message: String(describing: error), code: "model_released")
+            return
         default:
             break
         }

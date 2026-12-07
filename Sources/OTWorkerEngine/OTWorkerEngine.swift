@@ -36,6 +36,7 @@ public actor OTWorkerEngine: Engine {
     private let processGroup = WorkerProcessGroup()
 
     private var process: WorkerProcess?
+    private var workerProcessNumber: UInt64 = 0
     private var exitingWorker: WorkerExit?
     private var outgoing: AsyncStream<[UInt8]>.Continuation? { process?.input }
     private var startupHello: WorkerHello?
@@ -52,7 +53,13 @@ public actor OTWorkerEngine: Engine {
     private var stderrLines = [String]()
     private var issue: String?
     private var terminalError: WorkerEngineError?
+    private var failedWhileIdle = false
     private var closing = false
+    private var releaseNotice: EngineNotice?
+    private var releasedRequestID: String?
+    private var releaseNoticeInProgress: UInt64?
+    private var exitNoticeInProgress: UInt64?
+    private var noticeHandler: (@Sendable (EngineNotice) async -> Void)?
 
     /// Use `isolateProcessGroup` when the parent handles terminal interrupts itself.
     public init(
@@ -102,10 +109,15 @@ public actor OTWorkerEngine: Engine {
     public func start() async throws -> WorkerHello {
         while true {
             try Task.checkCancellation()
+            if exitNoticeInProgress != nil {
+                try await waitForChange()
+                continue
+            }
             if let terminalError { throw terminalError }
             guard !closing else { throw WorkerEngineError.closed }
             if process == nil { try launch() }
             if let startupHello, outgoing != nil { return startupHello }
+            if startupHello != nil { logger.info("Waiting for worker exit after its output closed.") }
             try await waitForChange()
         }
     }
@@ -119,6 +131,10 @@ public actor OTWorkerEngine: Engine {
         return hello
     }
 
+    public func setNoticeHandler(_ handler: (@Sendable (EngineNotice) async -> Void)?) {
+        noticeHandler = handler
+    }
+
     /// If a canceled load succeeds, the worker unloads it before later requests.
     public func load(_ model: ModelRef, _ options: LoadOptions) async throws -> LoadInfo {
         try await acquireTurn()
@@ -130,6 +146,7 @@ public actor OTWorkerEngine: Engine {
             self.terminalError = nil
         }
         let hello = try await start()
+        let workerProcess = workerProcessNumber
         if options.requiresImage { try hello.requireImage() }
         if options.requiresForecast { try hello.requireForecast() }
         let reply = try await request(WorkerRequest(
@@ -138,7 +155,8 @@ public actor OTWorkerEngine: Engine {
         ), expecting: .loaded)
         guard case .loaded(let info) = reply else { throw unexpectedReply(reply.type) }
         loadedOnSimulator = info.device.simulator
-        return info
+        return LoadInfo(family: info.family, maxSeq: info.maxSeq, seconds: info.seconds,
+                        device: info.device, workerProcess: workerProcess)
     }
 
     public func encode(_ text: String) async throws -> [UInt32] {
@@ -164,7 +182,7 @@ public actor OTWorkerEngine: Engine {
         defer { releaseTurn() }
         if let terminalError {
             try await waitForWorkerExit(after: terminalError)
-            return
+            throw terminalError
         }
         _ = try await start()
         _ = try await request(WorkerRequest(type: .unload), expecting: .unloaded)
@@ -265,6 +283,7 @@ public actor OTWorkerEngine: Engine {
             helloTimer = nil
         }
         self.pending = nil
+        if case .success(.loaded) = result { releaseNotice = nil }
         switch pending.receiver {
         case .startup:
             switch result {
@@ -318,8 +337,10 @@ public actor OTWorkerEngine: Engine {
     public func forecast(_ params: ForecastParams) async throws -> ForecastResult {
         try await acquireTurn()
         defer { releaseTurn() }
+        try await refuseReleasedModel()
         let hello = try await start()
         try Task.checkCancellation()
+        try await refuseReleasedModel()
         guard !closing, let outgoing else { throw terminalError ?? WorkerEngineError.closed }
         try hello.requireForecast()
         let number = Self.ids.add(1, ordering: .relaxed).newValue
@@ -366,8 +387,10 @@ public actor OTWorkerEngine: Engine {
         do {
             try await acquireTurn(forGeneration: true)
             defer { releaseTurn() }
+            try await refuseReleasedModel()
             let hello = try await start()
             try Task.checkCancellation()
+            try await refuseReleasedModel()
             guard !closing, let outgoing else { throw terminalError ?? WorkerEngineError.closed }
             if params.image != nil { try hello.requireImage() }
             let frame = try FrameCodec.encode(WorkerRequest(
@@ -387,6 +410,11 @@ public actor OTWorkerEngine: Engine {
             guard let index = requests.firstIndex(where: { $0.number == number }) else { return nil }
             return requests.remove(at: index)
         }
+    }
+
+    private func refuseReleasedModel() async throws {
+        while releaseNoticeInProgress != nil || exitNoticeInProgress != nil { try await waitForChange() }
+        if let releaseNotice { throw EngineModelReleased(releaseNotice) }
     }
 
     private func cancelGeneration(number: UInt64) {
@@ -453,12 +481,36 @@ public actor OTWorkerEngine: Engine {
         resumeWaiters()
     }
 
-    private func receive(_ frame: IncomingFrame) {
+    private func receive(_ frame: IncomingFrame, from workerProcess: UInt64) async {
         guard terminalError == nil else { return }
         switch frame {
+        case .reply(.released(let reason)):
+            guard (pending == nil || pending?.expected == .unloaded),
+                  generation?.receivedToken != true, releasedRequestID == nil else {
+                fail(.protocolViolation("unexpected released reply"))
+                return
+            }
+            releasedRequestID = generation?.id ?? activeForecast?.id
+            let notice = EngineNotice.released(reason, workerProcess: workerProcess)
+            releaseNotice = notice
+            releaseNoticeInProgress = workerProcess
+            await noticeHandler?(notice)
+            if releaseNoticeInProgress == workerProcess { releaseNoticeInProgress = nil }
+            guard workerProcessNumber == workerProcess else { return }
+            resumeWaiters()
+        case .reply(.status(let detail)):
+            guard pending?.expected == .loaded else {
+                fail(.protocolViolation("unexpected status reply"))
+                return
+            }
+            await noticeHandler?(.status(detail))
         case .token(let number, let token):
             guard let active = generation, active.number == number else {
                 fail(.protocolViolation("token has an unknown generation id"))
+                return
+            }
+            guard releasedRequestID == nil else {
+                fail(.protocolViolation("token after released reply"))
                 return
             }
             emitToken(token, to: active)
@@ -467,10 +519,18 @@ public actor OTWorkerEngine: Engine {
                 fail(.protocolViolation("token has an unknown generation id"))
                 return
             }
+            guard releasedRequestID == nil else {
+                fail(.protocolViolation("token after released reply"))
+                return
+            }
             emitToken(token, to: active)
         case .reply(.done(let id, let done)):
             guard let active = generation, active.id == id else {
                 fail(.protocolViolation("done has an unknown generation id"))
+                return
+            }
+            guard releasedRequestID == nil else {
+                fail(.protocolViolation("done after released reply"))
                 return
             }
             finishGeneration()
@@ -479,6 +539,10 @@ public actor OTWorkerEngine: Engine {
         case .reply(.forecastResult(let id, let result)):
             guard let active = activeForecast, active.id == id else {
                 fail(.protocolViolation("forecast_result has an unknown forecast id"))
+                return
+            }
+            guard releasedRequestID == nil else {
+                fail(.protocolViolation("forecast_result after released reply"))
                 return
             }
             guard result.quantiles.count == active.seriesCount,
@@ -491,16 +555,25 @@ public actor OTWorkerEngine: Engine {
                 continuation.resume(returning: result)
             }
         case .reply(.error(let id?, let error)):
+            let requestError: any Error = if releasedRequestID == id, let releaseNotice {
+                EngineModelReleased(releaseNotice)
+            } else {
+                error
+            }
             if let active = generation, active.id == id {
+                releasedRequestID = nil
                 finishGeneration()
-                active.continuation.finish(throwing: error)
+                active.continuation.finish(throwing: requestError)
             } else if let active = activeForecast, active.id == id {
+                releasedRequestID = nil
                 finishForecast()
                 if case .caller(let continuation) = active.receiver {
-                    if case .worker(kind: "cancel", _) = error {
+                    if requestError is EngineModelReleased {
+                        continuation.resume(throwing: requestError)
+                    } else if case .worker(kind: "cancel", _) = error {
                         continuation.resume(throwing: CancellationError())
                     } else {
-                        continuation.resume(throwing: error)
+                        continuation.resume(throwing: requestError)
                     }
                 }
             } else {
@@ -549,11 +622,16 @@ public actor OTWorkerEngine: Engine {
         loadedOnSimulator = false
         stderrLines.removeAll()
         issue = nil
+        failedWhileIdle = false
         pending = Pending(expected: .hello, receiver: .startup)
         if isolateProcessGroup && !processGroup.beginLaunch() { throw WorkerEngineError.closed }
+        workerProcessNumber += 1
+        let workerProcess = workerProcessNumber
+        releaseNoticeInProgress = nil
+        exitNoticeInProgress = nil
         process = WorkerProcess(target: resolved.target, isolateProcessGroup: isolateProcessGroup, processGroup: processGroup) {
             [weak self] event in
-            await self?.receive(event)
+            await self?.receive(event, from: workerProcess)
         }
         outgoing?.yield(hello)
         watchHello(after: resolvedStartupTimeout)
@@ -583,9 +661,10 @@ public actor OTWorkerEngine: Engine {
         fail(error)
     }
 
-    private func receive(_ event: WorkerProcess.Event) {
+    private func receive(_ event: WorkerProcess.Event, from workerProcess: UInt64) async {
+        guard workerProcessNumber == workerProcess else { return }
         switch event {
-        case .frame(let frame): receive(frame)
+        case .frame(let frame): await receive(frame, from: workerProcess)
         case .stderr(let line):
             logger.warning("worker: \(line)")
             stderrLines.append(line)
@@ -595,27 +674,59 @@ public actor OTWorkerEngine: Engine {
             process?.closeInput()
             watchExit()
         case .protocolError(let error): fail(error)
-        case .exited(let result): processExited(result)
+        case .exited(let result): await processExited(result, from: workerProcess)
         }
     }
 
-    private func processExited(_ result: Result<String, any Error>) {
-        if case .success(let status) = result { logger.info("Worker exit status: \(status).") }
+    private func processExited(_ result: Result<WorkerProcess.ExitStatus, any Error>, from workerProcess: UInt64) async {
+        if case .success(let status) = result { logger.info("Worker exit status: \(status.description).") }
+        // An active forecast has not returned a result yet; a completed one is removed immediately.
+        let canReportRelease = !closing && (terminalError == nil
+            ? (pending == nil || pending?.expected == .unloaded) && generation?.receivedToken != true : failedWhileIdle)
         process = nil
+        shutdownTimer?.cancel()
+        shutdownTimer = nil
         if case .waiting(let timer) = exitingWorker { timer.cancel() }
         exitingWorker = nil
         if terminalError != nil {
+            if canReportRelease, case .success(let status) = result {
+                await noticeHandler?(.exited(status.code, workerProcess: workerProcess))
+            }
+            guard workerProcessNumber == workerProcess else { return }
             resumeWaiters()
             return
         }
         switch result {
-        case .success(let status): fail(.exited(status: status, stderr: stderrLines, detail: issue))
+        case .success(let status):
+            if canReportRelease {
+                let notice = EngineNotice.exited(status.code, workerProcess: workerProcess)
+                if releaseNotice?.workerProcess != workerProcess { releaseNotice = notice }
+                exitNoticeInProgress = workerProcess
+                await noticeHandler?(notice)
+                if exitNoticeInProgress == workerProcess { exitNoticeInProgress = nil }
+                guard workerProcessNumber == workerProcess else { return }
+            }
+            let error = WorkerEngineError.exited(status: status.description, stderr: stderrLines, detail: issue)
+            let reported: (any Error)? = if canReportRelease, let releaseNotice {
+                EngineModelReleased(releaseNotice)
+            } else if pending?.expected == .loaded {
+                EngineLoadExited(error.description)
+            } else {
+                nil
+            }
+            fail(error, reportAs: reported)
+            // fail() may have already run while the exit notice was being delivered.
+            resumeWaiters()
         case .failure(let cause): fail(.launchFailed(String(describing: cause)))
         }
     }
 
-    private func fail(_ error: WorkerEngineError) {
+    private func fail(_ error: WorkerEngineError, reportAs reported: (any Error)? = nil) {
         guard terminalError == nil else { return }
+        let requestError = reported ?? error
+        failedWhileIdle = !closing && (pending == nil || pending?.expected == .unloaded)
+            && generation == nil && activeForecast == nil
+        if case .protocolViolation = error { logger.warning("\(error)") }
         terminalError = error
         process?.closeInput()
         helloTimer?.cancel()
@@ -624,21 +735,22 @@ public actor OTWorkerEngine: Engine {
         shutdownTimer = nil
         cancellationTimer?.cancel()
         cancellationTimer = nil
-        if case .caller(_, let continuation) = pending?.receiver { continuation.resume(throwing: error) }
+        if case .caller(_, let continuation) = pending?.receiver { continuation.resume(throwing: requestError) }
         pending = nil
         let queued = preparing.withLock { requests in
             let queued = requests
             requests.removeAll()
             return queued
         }
-        for request in queued { request.continuation.finish(throwing: error) }
-        generation?.continuation.finish(throwing: error)
+        for request in queued { request.continuation.finish(throwing: requestError) }
+        generation?.continuation.finish(throwing: requestError)
         generation = nil
         if case .caller(let continuation) = activeForecast?.receiver {
-            continuation.resume(throwing: error)
+            continuation.resume(throwing: requestError)
         }
         activeForecast = nil
-        resumeWaiters(throwing: error)
+        releasedRequestID = nil
+        resumeWaiters(throwing: requestError)
 
         if let process {
             let timeout = shutdownTimeout

@@ -16,13 +16,20 @@ struct PS: AsyncParsableCommand {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let running = try decoder.decode(RunningModels.self, from: data)
         let sizes = ByteCountFormatter()
-        let rows = running.models.map { model in
+        let loaded = running.models.map { model in
             let size = sizes.string(fromByteCount: Int64(clamping: model.size))
             let until = model.expiresAt?.formatted(.relative(presentation: .named)) ?? "forever"
-            return [model.name, String(model.digest?.prefix(12) ?? ""), size, String(model.chip),
-                    String(model.maxSeq), model.trace ? "on" : "off", until]
+            return [model.name, "loaded", String(model.digest?.prefix(12) ?? ""), size, String(model.chip),
+                    String(model.maxSeq), model.trace ? "on" : "off", until, ""]
         }
-        printTable(["NAME", "ID", "SIZE", "CHIP", "MAX_SEQ", "TRACE", "UNTIL"], rows: rows)
+        let loading = running.loading.map { model in
+            [model.name, model.reload ? "reloading" : "loading", "", "", String(model.chip), "", "", "", model.detail ?? ""]
+        }
+        let released = running.released.map { model in
+            [model.name, "released", "", "", String(model.chip), "", "", "", model.reason]
+        }
+        printTable(["NAME", "STATE", "ID", "SIZE", "CHIP", "MAX_SEQ", "TRACE", "UNTIL", "DETAIL"],
+                   rows: loaded + loading + released)
     }
 }
 

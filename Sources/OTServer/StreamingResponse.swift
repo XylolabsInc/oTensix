@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import Foundation
 import Hummingbird
 import Logging
 import Synchronization
@@ -38,8 +39,20 @@ final class StreamOutput: Sendable {
     }
 
     func write(_ value: some Encodable) throws {
+        try writeBuffer(format.record(value))
+    }
+
+    func comment(_ text: String) throws {
+        let scalars = text.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0)
+        }
+        let line = String(String.UnicodeScalarView(scalars))
+        try writeBuffer(ByteBuffer(string: ": \(line)\n\n"))
+    }
+
+    private func writeBuffer(_ buffer: ByteBuffer) throws {
         try Task.checkCancellation()
-        bytes.yield(try format.record(value))
+        bytes.yield(buffer)
         let first = started.withLock { started in
             defer { started = true }
             return !started

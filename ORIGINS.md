@@ -23,7 +23,7 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `MODELS.md` | ours |  | 93 | 0 | the full list of models with short names, chips and checks |
 | `Package.resolved` | ours |  | 113 | 0 | dependency versions, written by SwiftPM |
 | `Package.swift` | ours |  | 36 | 1 | package manifest |
-| `README.md` | ours |  | 50 | 0 | documentation |
+| `README.md` | ours |  | 55 | 0 | documentation |
 | `Sources/CTTNN/include/module.modulemap` | ours |  | 1 | 1 | module map of the C library's header |
 | `Sources/CTTNN/include/otensix_tt.h` | ours |  | 94 | 1 | the C library's API |
 | `Sources/CTTNN/runtime.c` | ours |  | 88 | 1 | loads `libotensix_tt` with `dlopen` |
@@ -31,7 +31,7 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/OTEngine/ForecastFeatureUnavailable.swift` | ours |  | 7 | 1 | error for a worker without the forecast feature |
 | `Sources/OTEngine/HostConfiguration.swift` | ours |  | 184 | 1 | config.json reading and writing and the host's worker-command rule |
 | `Sources/OTEngine/ImageFeatureUnavailable.swift` | ours |  | 7 | 1 | worker image feature error |
-| `Sources/OTEngine/OTEngine.swift` | ours |  | 43 | 1 |  |
+| `Sources/OTEngine/OTEngine.swift` | ours |  | 64 | 1 |  |
 | `Sources/OTNativeEngine/Device.swift` | ours |  | 49 | 1 |  |
 | `Sources/OTNativeEngine/DeviceThread.swift` | ours |  | 21 | 1 |  |
 | `Sources/OTNativeEngine/Export.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/export.py` at `110f707`, Apache-2.0 | 62 | 1 |  |
@@ -60,26 +60,26 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/OTPrompt/PromptTemplate.swift` | ours |  | 86 | 1 | behaves as tensix-runner's chat template and BOS rules |
 | `Sources/OTPrompt/StopConfiguration.swift` | ours |  | 22 | 1 | behaves as tensix-runner's stop-id rules |
 | `Sources/OTPrompt/ThinkSplitter.swift` | ours |  | 22 | 1 |  |
-| `Sources/OTScheduler/Chip.swift` | ours |  | 228 | 1 |  |
+| `Sources/OTScheduler/Chip.swift` | ours |  | 315 | 1 |  |
 | `Sources/OTScheduler/KeepAlive.swift` | ours |  | 40 | 1 |  |
-| `Sources/OTScheduler/OTScheduler.swift` | ours |  | 108 | 1 |  |
+| `Sources/OTScheduler/OTScheduler.swift` | ours |  | 121 | 1 |  |
 | `Sources/OTServer/Forecast.swift` | ours |  | 141 | 1 | POST /api/forecast |
-| `Sources/OTServer/Generation.swift` | ours |  | 90 | 1 |  |
+| `Sources/OTServer/Generation.swift` | ours |  | 93 | 1 |  |
 | `Sources/OTServer/GenerationInput.swift` | ours |  | 42 | 1 |  |
-| `Sources/OTServer/HTTPResponse.swift` | ours |  | 71 | 1 |  |
+| `Sources/OTServer/HTTPResponse.swift` | ours |  | 73 | 1 |  |
 | `Sources/OTServer/ImageFiles.swift` | ours |  | 35 | 1 | request image storage |
 | `Sources/OTServer/ImageInput.swift` | ours |  | 29 | 1 | request image decoding |
-| `Sources/OTServer/Models.swift` | ours |  | 60 | 1 |  |
+| `Sources/OTServer/Models.swift` | ours |  | 68 | 1 |  |
 | `Sources/OTServer/OTServer.swift` | ours |  | 45 | 1 |  |
-| `Sources/OTServer/OllamaGeneration.swift` | ours |  | 22 | 1 |  |
-| `Sources/OTServer/OpenAIGeneration.swift` | ours |  | 56 | 1 |  |
+| `Sources/OTServer/OllamaGeneration.swift` | ours |  | 25 | 1 |  |
+| `Sources/OTServer/OpenAIGeneration.swift` | ours |  | 58 | 1 |  |
 | `Sources/OTServer/Pull.swift` | ours |  | 17 | 1 |  |
 | `Sources/OTServer/RequestBodies.swift` | ours |  | 112 | 1 |  |
 | `Sources/OTServer/RequestFields.swift` | ours |  | 71 | 1 |  |
 | `Sources/OTServer/ServerAddress.swift` | ours |  | 20 | 1 |  |
 | `Sources/OTServer/ServerContext.swift` | ours |  | 28 | 1 |  |
 | `Sources/OTServer/StopMatcher.swift` | ours |  | 13 | 1 |  |
-| `Sources/OTServer/StreamingResponse.swift` | ours |  | 36 | 1 |  |
+| `Sources/OTServer/StreamingResponse.swift` | ours |  | 42 | 1 |  |
 | `Sources/OTStore/BlobStore.swift` | ours |  | 80 | 1 |  |
 | `Sources/OTStore/DefaultAliases.swift` | ours |  | 102 | 1 |  |
 | `Sources/OTStore/ExportLayout.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/cli.py` (variant selection) at `eca497a` and `11b349c`, Apache-2.0 | 51 | 1 |  |
@@ -92,20 +92,20 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/OTStore/StoreTransaction.swift` | ours |  | 111 | 1 |  |
 | `Sources/OTWorkerEngine/CommandRunner.swift` | ours |  | 88 | 1 | child process runner with a time limit and an output tail |
 | `Sources/OTWorkerEngine/FrameCodec.swift` | ours |  | 74 | 1 |  |
-| `Sources/OTWorkerEngine/OTWorkerEngine.swift` | ours |  | 282 | 2 |  |
+| `Sources/OTWorkerEngine/OTWorkerEngine.swift` | ours |  | 352 | 2 |  |
 | `Sources/OTWorkerEngine/WorkerCheck.swift` | ours |  | 56 | 1 | the worker start-up check |
 | `Sources/OTWorkerEngine/WorkerConfiguration.swift` | ours |  | 79 | 1 | worker Python and worker command resolution |
 | `Sources/OTWorkerEngine/WorkerEngineError.swift` | ours |  | 21 | 1 |  |
 | `Sources/OTWorkerEngine/WorkerForecast.swift` | ours |  | 4 | 1 | forecast frames of the worker engine |
 | `Sources/OTWorkerEngine/WorkerGeneration.swift` | ours |  | 10 | 1 |  |
-| `Sources/OTWorkerEngine/WorkerMessages.swift` | ours |  | 67 | 1 |  |
-| `Sources/OTWorkerEngine/WorkerProcess.swift` | ours |  | 73 | 1 |  |
+| `Sources/OTWorkerEngine/WorkerMessages.swift` | ours |  | 73 | 1 |  |
+| `Sources/OTWorkerEngine/WorkerProcess.swift` | ours |  | 76 | 1 |  |
 | `Sources/OTWorkerEngine/WorkerProcessGroup.swift` | ours |  | 14 | 1 |  |
 | `Sources/otensix/Forecast.swift` | ours |  | 39 | 1 | otensix forecast |
 | `Sources/otensix/ForecastCSV.swift` | ours |  | 103 | 1 | forecast CSV input and output |
 | `Sources/otensix/List.swift` | ours |  | 9 | 1 |  |
 | `Sources/otensix/Otensix.swift` | ours |  | 11 | 1 |  |
-| `Sources/otensix/PS.swift` | ours |  | 26 | 1 |  |
+| `Sources/otensix/PS.swift` | ours |  | 31 | 1 |  |
 | `Sources/otensix/Pull.swift` | ours |  | 18 | 1 |  |
 | `Sources/otensix/Remove.swift` | ours |  | 6 | 1 |  |
 | `Sources/otensix/Run.swift` | ours |  | 113 | 1 |  |
@@ -131,10 +131,12 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `shim/otensix_tt_internal.hpp` | ours |  | 14 | 4 |  |
 | `shim/tensor.cpp` | ours |  | 83 | 10 |  |
 | `shim/trace.cpp` | ours |  | 19 | 1 |  |
+| `tests/release.sh` | ours |  | 470 | 8 | release and reload checks |
+| `tests/release_interleavings.swift` | ours |  | 232 | 1 | scheduler release and reload races driven by a controlled engine |
 | `tests/serve-shutdown.sh` | ours |  | 80 | 3 | serve signal and worker shutdown checks |
 | `tests/settings.sh` | ours |  | 126 | 5 | keep-alive and worker start timeout checks |
 | `tests/stop-configuration.sh` | ours |  | 77 | 4 | tokenizer EOS stop-ID checks |
-| `tests/stub_worker.py` | ours |  | 23 | 1 | protocol 1 worker for shutdown, settings and stop-ID checks |
+| `tests/stub_worker.py` | ours |  | 108 | 3 | protocol 1 worker for shutdown, settings, stop-ID and release checks |
 
 ## Method
 
@@ -158,8 +160,10 @@ counted on 2026-12-07, the same way.
 `tests/settings.sh` and `tests/stub_worker.py` were counted on 2026-12-07, the same way.
 `Sources/OTPrompt/OTPrompt.swift`, `Sources/OTPrompt/PromptTemplate.swift`, `tests/stop-configuration.sh` and
 `tests/stub_worker.py` were counted again on 2026-12-07 after the tokenizer end-token fix, the same way.
+`README.md`, `Package.swift`, the thirteen `Sources/` files changed for released and reloading models, `tests/release.sh`,
+`tests/release_interleavings.swift` and `tests/stub_worker.py` were counted on 2026-12-08, the same way.
 
-1. **Line comparison.** Of 6,704 lines compared, 165 are found in tt-metal's tree and 1 in
+1. **Line comparison.** Of 7,725 lines compared, 176 are found in tt-metal's tree and 1 in
    tensix-runner's. The lines found are SPDX license lines, `#include` lines of TT-NN and tt-metalium headers, calls
    of public APIs, fields of TT-NN's compute configuration and loop headers.
 2. **Tokens.** Each of the 90 `.swift`, `.c`, `.h`, `.cpp`, `.hpp`, module map and CMake files was

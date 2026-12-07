@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Xylolabs
 public protocol Engine: Sendable {
+    /// Receives load progress and unsolicited changes to an idle engine.
+    func setNoticeHandler(_ handler: (@Sendable (EngineNotice) async -> Void)?) async
     /// Canceling a load can leave cleanup in progress. Later engine calls wait
     /// for the engine to reach a consistent state before using it again.
     func load(_ model: ModelRef, _ options: LoadOptions) async throws -> LoadInfo
@@ -24,7 +26,37 @@ public protocol Engine: Sendable {
 }
 
 extension Engine {
+    public func setNoticeHandler(_ handler: (@Sendable (EngineNotice) async -> Void)?) async { }
     public func forceShutdown() async { await shutdown() }
+}
+
+public enum EngineNotice: Sendable {
+    case released(String, workerProcess: UInt64? = nil)
+    case status(String)
+    case exited(Int, workerProcess: UInt64? = nil)
+
+    /// Identifies the worker within its engine, or nil for an engine without worker processes.
+    public var workerProcess: UInt64? {
+        switch self {
+        case .released(_, let workerProcess), .exited(_, let workerProcess): workerProcess
+        case .status: nil
+        }
+    }
+}
+
+/// The worker released or exited before the request produced a token or result.
+public struct EngineModelReleased: Error, Sendable, CustomStringConvertible {
+    public let notice: EngineNotice
+
+    public init(_ notice: EngineNotice) { self.notice = notice }
+    public var description: String { "the worker released its model before the request started" }
+}
+
+/// A worker exited before replying to a load.
+public struct EngineLoadExited: Error, Sendable, CustomStringConvertible {
+    public let description: String
+
+    public init(_ description: String) { self.description = description }
 }
 
 public struct ModelRef: Sendable, Hashable {
@@ -128,11 +160,14 @@ public struct LoadInfo: Sendable, Equatable {
     public let maxSeq: Int
     public let seconds: Double
     public let device: DeviceInfo
+    /// Identifies the worker that loaded the model within its engine, when applicable.
+    public let workerProcess: UInt64?
 
-    public init(family: String, maxSeq: Int, seconds: Double, device: DeviceInfo) {
+    public init(family: String, maxSeq: Int, seconds: Double, device: DeviceInfo, workerProcess: UInt64? = nil) {
         self.family = family
         self.maxSeq = maxSeq
         self.seconds = seconds
         self.device = device
+        self.workerProcess = workerProcess
     }
 }

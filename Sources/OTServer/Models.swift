@@ -62,7 +62,43 @@ public struct RunningModels: Codable, Sendable {
         }
     }
 
+    public struct Loading: Codable, Sendable {
+        public let name: String
+        public let model: String
+        public let chip: Int
+        public let since: Date
+        public let reload: Bool
+        public let detail: String?
+
+        init(_ snapshot: LoadingSnapshot) {
+            name = snapshot.model
+            model = snapshot.model
+            chip = snapshot.chip
+            since = snapshot.since
+            reload = snapshot.reload
+            detail = snapshot.detail
+        }
+    }
+
+    public struct Released: Codable, Sendable {
+        public let name: String
+        public let model: String
+        public let chip: Int
+        public let releasedAt: Date
+        public let reason: String
+
+        init(_ snapshot: ReleasedSnapshot) {
+            name = snapshot.model
+            model = snapshot.model
+            chip = snapshot.chip
+            releasedAt = snapshot.releasedAt
+            reason = snapshot.reason
+        }
+    }
+
     public let models: [Model]
+    public let loading: [Loading]
+    public let released: [Released]
 }
 
 private struct ShowResponse: Encodable {
@@ -119,10 +155,13 @@ extension Server {
     }
 
     func processes() async throws -> Response {
-        let running = await scheduler.ps()
-        let stored = running.isEmpty ? [] : try await store.list()
+        let running = await scheduler.snapshot()
+        let stored = running.models.isEmpty ? [] : try await store.list()
         let digests = Dictionary(uniqueKeysWithValues: stored.map { ($0.name, $0.digest) })
-        return try jsonResponse(RunningModels(models: running.map { .init($0, digest: digests[$0.model]) }))
+        return try jsonResponse(RunningModels(
+            models: running.models.map { .init($0, digest: digests[$0.model]) },
+            loading: running.loading.map { .init($0) }, released: running.released.map { .init($0) }
+        ))
     }
 
     func show(_ request: Request, context: ServerContext) async throws -> Response {

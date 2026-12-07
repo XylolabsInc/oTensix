@@ -63,7 +63,7 @@ let package = Package(
         .target(name: "CTTNN", linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux]))]),
         .target(name: "OTNativeEngine", dependencies: ["OTEngine", "CTTNN"]),
         // One actor per chip: FIFO queue, keep-alive timers, state for ps.
-        .target(name: "OTScheduler", dependencies: ["OTEngine"]),
+        .target(name: "OTScheduler", dependencies: ["OTEngine", .product(name: "Logging", package: "swift-log")]),
         // Hummingbird routes, NDJSON and SSE encoders.
         .target(
             name: "OTServer",

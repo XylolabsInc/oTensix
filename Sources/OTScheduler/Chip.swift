@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Xylolabs
 import Foundation
+import Logging
 import OTEngine
 
 actor Chip {
     struct RoutingState: Sendable {
         let model: ModelRef?
+        let releasedModel: ModelRef?
         let requestedModel: ModelRef?
         let idle: Bool
         let broken: Bool
@@ -60,9 +62,17 @@ actor Chip {
     private let contextLimits: ModelContextLimits
     private let shutdownRequested: CancellationFlag
     private let clock = ContinuousClock()
+    private let logger = Logger(label: "scheduler")
     private var engine: (any Engine)?
+    private var engineID: UUID?
+    private var workerProcess: UInt64?
     private var closingEngines: [UUID: (engine: any Engine, task: Task<Void, Never>)] = [:]
     private var resident: Resident?
+    private var released: (reference: ModelRef, snapshot: ReleasedSnapshot)?
+    private var loading: LoadingSnapshot?
+    private var loadContinuation: AsyncThrowingStream<SchedulerEvent, any Error>.Continuation?
+    private var deferredNotices: [EngineNotice] = []
+    private var unloading: ModelRef?
     private var failedLoad: (model: ModelRef, error: any Error)?
     private var closingBrokenResident = false
     private var queue: [Work] = []
@@ -86,6 +96,7 @@ actor Chip {
     func routingState() -> RoutingState {
         RoutingState(
             model: resident?.model.reference,
+            releasedModel: released?.reference,
             requestedModel: active?.model,
             idle: active == nil && queue.isEmpty && failedLoad == nil && !closingBrokenResident,
             broken: failedLoad != nil || closingBrokenResident,
@@ -98,12 +109,12 @@ actor Chip {
         )
     }
 
-    func snapshot() -> ModelSnapshot? {
-        guard let resident else { return nil }
-        return ModelSnapshot(
-            model: resident.model.reference.name, chip: id, maxSeq: resident.maxSeq,
-            trace: resident.trace, sizeBytes: resident.model.sizeBytes, expiresAt: resident.expiresAt
-        )
+    func snapshot() -> (model: ModelSnapshot?, loading: LoadingSnapshot?, released: ReleasedSnapshot?) {
+        let model = resident.map {
+            ModelSnapshot(model: $0.model.reference.name, chip: id, maxSeq: $0.maxSeq,
+                          trace: $0.trace, sizeBytes: $0.model.sizeBytes, expiresAt: $0.expiresAt)
+        }
+        return (model, loading, released?.snapshot)
     }
 
     func enqueue(_ request: PreparedRequest) -> AsyncThrowingStream<SchedulerEvent, any Error> {
@@ -163,6 +174,9 @@ actor Chip {
 
     func shutdown() async {
         cancelTimer()
+        released = nil
+        loading = nil
+        loadContinuation = nil
         let queued = queue
         queue.removeAll()
         for work in queued {
@@ -282,10 +296,15 @@ actor Chip {
             return
         }
         var failure: (any Error)?
+        var reloads = 0
         do {
-            try await prepare(pending)
-            if !shutdownRequested.isCanceled, active?.canceled == false, !pending.cancellation.isCanceled,
-               let engine {
+            while true {
+                try await prepare(pending, reloads: &reloads)
+                guard !shutdownRequested.isCanceled, active?.canceled == false, !pending.cancellation.isCanceled else { break }
+                guard let engine else {
+                    if released?.reference == model { continue }
+                    break
+                }
                 let request = pending.request.request
                 let generation = Task {
                     try Task.checkCancellation()
@@ -295,8 +314,15 @@ actor Chip {
                     }
                 }
                 active?.generation = generation
-                do { try await generation.value } catch { failure = error }
-                active?.generation = nil
+                do {
+                    try await generation.value
+                    active?.generation = nil
+                    break
+                } catch {
+                    active?.generation = nil
+                    if retryAfterRelease(error, model: model) { continue }
+                    throw error
+                }
             }
         } catch {
             failure = error
@@ -338,17 +364,29 @@ actor Chip {
         let model = pending.request.request.model.reference
         var result: ForecastResult?
         var failure: (any Error)?
+        var reloads = 0
         do {
-            try await prepareForecast(pending)
-            if !shutdownRequested.isCanceled, active?.canceled == false, !pending.cancellation.isCanceled,
-               let engine {
+            while true {
+                try await prepareForecast(pending, reloads: &reloads)
+                guard !shutdownRequested.isCanceled, active?.canceled == false, !pending.cancellation.isCanceled else {
+                    throw CancellationError()
+                }
+                guard let engine else {
+                    if released?.reference == model { continue }
+                    throw CancellationError()
+                }
                 let request = pending.request.request
                 let work = Task { try await engine.forecast(request.params) }
                 active?.forecast = work
-                do { result = try await work.value } catch { failure = error }
-                active?.forecast = nil
-            } else {
-                failure = CancellationError()
+                do {
+                    result = try await work.value
+                    active?.forecast = nil
+                    break
+                } catch {
+                    active?.forecast = nil
+                    if retryAfterRelease(error, model: model) { continue }
+                    throw error
+                }
             }
         } catch {
             failure = error
@@ -377,7 +415,22 @@ actor Chip {
         }
     }
 
-    private func prepare(_ pending: Pending) async throws {
+    private func retryAfterRelease(_ error: any Error, model: ModelRef) -> Bool {
+        guard !shutdownRequested.isCanceled, active?.canceled == false else { return false }
+        guard let error = error as? EngineModelReleased else { return false }
+        if error.notice.workerProcess != workerProcess {
+            // An exit notice may already have closed the engine before the request wakes.
+            return engine == nil && resident == nil && released?.reference == model
+        }
+        if resident?.model.reference == model {
+            recordRelease(error.notice)
+        } else if case .exited = error.notice {
+            closeEngine()
+        }
+        return released?.reference == model
+    }
+
+    private func prepare(_ pending: Pending, reloads: inout Int) async throws {
         let prepared = pending.request
         let request = prepared.request
         if let failedLoad { throw failedLoad.error }
@@ -393,15 +446,18 @@ actor Chip {
             }
         }
         if shutdownRequested.isCanceled || active?.canceled == true || pending.cancellation.isCanceled { return }
-        if resident == nil {
-            let engine = factory(id, request.model.reference)
-            self.engine = engine
+        while resident == nil {
+            let engine = await engineForLoad(request.model.reference)
+            guard !shutdownRequested.isCanceled, active?.canceled == false, !pending.cancellation.isCanceled else { return }
             let options = LoadOptions(
                 maxSeq: prepared.maxSeq, trace: request.trace, traceMB: request.traceMB,
                 deviceID: id, kernels: request.kernels, requiresImage: request.params.image != nil
             )
             let started = clock.now
             let info: LoadInfo
+            let loadEngineID = engineID
+            let previousRelease = released
+            try beginLoad(request.model.reference, continuation: pending.continuation, reloads: &reloads)
             do {
                 info = try await engine.load(request.model.reference, options)
                 guard info.maxSeq >= prepared.maxSeq else {
@@ -409,25 +465,30 @@ actor Chip {
                     throw SchedulerError.insufficientMaxSeq(requested: prepared.maxSeq, actual: info.maxSeq)
                 }
             } catch {
-                await cleanUpFailedLoad(request.model.reference, engine: engine, loadError: error)
+                endLoad()
+                if retryInterruptedReload(error, previous: previousRelease, model: request.model.reference) { continue }
+                await cleanUpFailedLoad(request.model.reference, engine: engine, engineID: loadEngineID, loadError: error)
                 throw error
             }
             guard !shutdownRequested.isCanceled else { return }
             let elapsed = started.duration(to: clock.now).components
             let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+            workerProcess = info.workerProcess
             resident = Resident(
                 model: request.model, maxSeq: info.maxSeq, trace: request.trace,
                 traceMB: request.traceMB, kernels: request.kernels, isForecast: false
             )
+            endLoad()
+            applyDeferredNotice()
+            if resident == nil { continue }
             setLifetime(prepared.lifetime)
             pending.continuation.yield(.loaded(info, seconds: seconds))
-        } else {
-            resident?.model = request.model
-            setLifetime(prepared.lifetime)
         }
+        resident?.model = request.model
+        setLifetime(prepared.lifetime)
     }
 
-    private func prepareForecast(_ pending: PendingForecast) async throws {
+    private func prepareForecast(_ pending: PendingForecast, reloads: inout Int) async throws {
         let prepared = pending.request
         let request = prepared.request
         if let failedLoad { throw failedLoad.error }
@@ -440,38 +501,66 @@ actor Chip {
             }
         }
         if shutdownRequested.isCanceled || active?.canceled == true || pending.cancellation.isCanceled { return }
-        if resident == nil {
-            let engine = factory(id, request.model.reference)
-            self.engine = engine
+        while resident == nil {
+            let engine = await engineForLoad(request.model.reference)
+            guard !shutdownRequested.isCanceled, active?.canceled == false, !pending.cancellation.isCanceled else { return }
             let options = LoadOptions(
                 maxSeq: ForecastLimits.maxSeriesLength, trace: false, traceMB: 0,
                 deviceID: id, kernels: false, requiresForecast: true
             )
             let info: LoadInfo
+            let loadEngineID = engineID
+            let previousRelease = released
+            try beginLoad(request.model.reference, continuation: nil, reloads: &reloads)
             do {
                 info = try await engine.load(request.model.reference, options)
             } catch {
-                await cleanUpFailedLoad(request.model.reference, engine: engine, loadError: error)
+                endLoad()
+                if retryInterruptedReload(error, previous: previousRelease, model: request.model.reference) { continue }
+                await cleanUpFailedLoad(request.model.reference, engine: engine, engineID: loadEngineID, loadError: error)
                 throw error
             }
             guard !shutdownRequested.isCanceled else { return }
+            workerProcess = info.workerProcess
             resident = Resident(
                 model: request.model, maxSeq: info.maxSeq, trace: false,
                 traceMB: 0, kernels: false, isForecast: true
             )
-            setLifetime(prepared.lifetime)
-        } else {
-            resident?.model = request.model
+            endLoad()
+            applyDeferredNotice()
+            if resident == nil { continue }
             setLifetime(prepared.lifetime)
         }
+        resident?.model = request.model
+        setLifetime(prepared.lifetime)
+    }
+
+    private func retryInterruptedReload(
+        _ error: any Error, previous: (reference: ModelRef, snapshot: ReleasedSnapshot)?, model: ModelRef
+    ) -> Bool {
+        let exitedBeforeSend = if let releasedError = error as? EngineModelReleased {
+            deferredNotices.contains {
+                if case .exited = $0 { return $0.workerProcess == releasedError.notice.workerProcess }
+                return false
+            }
+        } else {
+            false
+        }
+        guard (error is EngineLoadExited || exitedBeforeSend), previous?.reference == model,
+              !shutdownRequested.isCanceled, active?.canceled == false else { return false }
+        released = previous
+        closeEngine()
+        return true
     }
 
     private func runUnload(_ model: String, _ continuation: CheckedContinuation<Void, any Error>) async {
+        var failure: (any Error)?
         do {
             guard !shutdownRequested.isCanceled else { throw SchedulerError.cancelledByShutdown }
+            if released?.reference.name == model { released = nil }
             if resident?.model.reference.name == model {
                 do {
-                    try await unloadResident()
+                    try await unloadResident(explicit: true)
                 } catch {
                     await shutDownBrokenResident()
                     throw error
@@ -480,31 +569,52 @@ actor Chip {
             if let failedLoad, failedLoad.model.name == model {
                 throw failedLoad.error
             }
-            continuation.resume()
         } catch {
-            continuation.resume(throwing: error)
+            failure = error
         }
+        // A notice deferred by the unload may have recreated this record, even on failure.
+        if released?.reference.name == model { released = nil }
+        if let failure { continuation.resume(throwing: failure) } else { continuation.resume() }
         active = nil
         startNext()
     }
 
-    private func cleanUpFailedLoad(_ model: ModelRef, engine: any Engine, loadError: any Error) async {
+    private func cleanUpFailedLoad(
+        _ model: ModelRef, engine: any Engine, engineID loadEngineID: UUID?, loadError: any Error
+    ) async {
         guard !shutdownRequested.isCanceled else { return }
         failedLoad = (model, loadError)
         do {
             try await engine.unload()
-            closeEngine()
-            failedLoad = nil
+            if engineID == loadEngineID, engineID != nil {
+                closeEngine()
+                failedLoad = nil
+            } else {
+                finishFailedLoadAfterClose(loadEngineID)
+            }
         } catch {
             guard !shutdownRequested.isCanceled else { return }
             failedLoad = (model, error)
             // Keep the chip unavailable until shutdown confirms the old engine has stopped.
-            if let closing = closeEngine() {
-                Task { [weak self] in
-                    await closing.value
-                    await self?.finishFailedLoad()
-                }
-            }
+            finishFailedLoadAfterClose(loadEngineID)
+        }
+    }
+
+    private func finishFailedLoadAfterClose(_ loadEngineID: UUID?) {
+        let closing = if engineID == loadEngineID, engineID != nil {
+            closeEngine()
+        } else if let loadEngineID {
+            closingEngines[loadEngineID]?.task
+        } else {
+            nil as Task<Void, Never>?
+        }
+        guard let closing else {
+            failedLoad = nil
+            return
+        }
+        Task { [weak self] in
+            await closing.value
+            await self?.finishFailedLoad()
         }
     }
 
@@ -512,9 +622,27 @@ actor Chip {
         failedLoad = nil
     }
 
-    private func unloadResident(retryImmediately: Bool = true) async throws {
+    private func unloadResident(retryImmediately: Bool = true, explicit: Bool = false) async throws {
         guard !shutdownRequested.isCanceled else { throw SchedulerError.cancelledByShutdown }
         guard resident != nil, let engine else { return }
+        unloading = resident?.model.reference
+        var unloaded = false
+        defer {
+            unloading = nil
+            if unloaded {
+                // A released frame precedes the unload acknowledgement; a normal exit after
+                // that acknowledgement does not mean the resident was released.
+                if !explicit, let release = deferredNotices.first(where: {
+                    if case .released = $0 { return $0.workerProcess == workerProcess }
+                    return false
+                }) {
+                    recordRelease(release)
+                }
+                closeEngine()
+            } else {
+                applyDeferredNotice()
+            }
+        }
         do {
             try await engine.unload()
         } catch {
@@ -523,7 +651,7 @@ actor Chip {
                 throw error
             }
         }
-        closeEngine()
+        unloaded = true
     }
 
     private func shutDownBrokenResident() async {
@@ -537,10 +665,13 @@ actor Chip {
     private func closeEngine() -> Task<Void, Never>? {
         guard let engine else { return nil }
         self.engine = nil
+        workerProcess = nil
+        let closingID = engineID ?? UUID()
+        engineID = nil
+        deferredNotices.removeAll()
         resident = nil
         expiryRetry = nil
         // Keep the engine reachable for a forced shutdown until its process or device is gone.
-        let closingID = UUID()
         let task = Task { [weak self] in
             await engine.shutdown()
             await self?.didCloseEngine(closingID)
@@ -550,6 +681,97 @@ actor Chip {
     }
 
     private func didCloseEngine(_ closingID: UUID) { closingEngines.removeValue(forKey: closingID) }
+
+    private func engineForLoad(_ model: ModelRef) async -> any Engine {
+        if let engine { return engine }
+        let engine = factory(id, model)
+        let token = UUID()
+        self.engine = engine
+        engineID = token
+        await engine.setNoticeHandler { [weak self] notice in
+            await self?.receive(notice, from: token)
+        }
+        return engine
+    }
+
+    private func beginLoad(
+        _ model: ModelRef, continuation: AsyncThrowingStream<SchedulerEvent, any Error>.Continuation?, reloads: inout Int
+    ) throws {
+        let previous = released
+        let reload = previous?.reference == model
+        if reload {
+            guard reloads < 2 else { throw SchedulerError.tooManyReleases(model.name) }
+            reloads += 1
+        }
+        released = nil
+        loading = LoadingSnapshot(model: model.name, chip: id, since: Date(), reload: reload, detail: nil)
+        loadContinuation = continuation
+        if reload, let previous {
+            logger.info("Reloading \(model.name) on chip \(id) (released at \(previous.snapshot.releasedAt.ISO8601Format()): \(previous.snapshot.reason)).")
+            continuation?.yield(.reloading)
+        }
+    }
+
+    private func endLoad() {
+        loading = nil
+        loadContinuation = nil
+    }
+
+    private func receive(_ notice: EngineNotice, from token: UUID) {
+        guard engineID == token, !shutdownRequested.isCanceled else { return }
+        switch notice {
+        case .status(let detail):
+            guard loading != nil else { return }
+            loading?.detail = detail
+            if loading?.reload == true { loadContinuation?.yield(.loadStatus(detail)) }
+        case .released, .exited:
+            if resident == nil, loading != nil {
+                deferredNotices.append(notice)
+                return
+            }
+            guard notice.workerProcess == workerProcess else { return }
+            if let unloading, resident?.model.reference == unloading {
+                deferredNotices.append(notice)
+                return
+            }
+            if resident != nil {
+                recordRelease(notice)
+            } else if case .exited = notice {
+                closeEngine()
+            }
+        }
+    }
+
+    private func applyDeferredNotice() {
+        let notices = deferredNotices
+        deferredNotices.removeAll()
+        for notice in notices {
+            guard notice.workerProcess == workerProcess else { continue }
+            if resident != nil {
+                recordRelease(notice)
+            } else if case .exited = notice {
+                closeEngine()
+            }
+        }
+    }
+
+    private func recordRelease(_ notice: EngineNotice) {
+        guard let resident else { return }
+        let reason: String
+        switch notice {
+        case .released(let value, _): reason = value
+        case .exited(let code, _): reason = "the worker exited with status \(code)"
+        case .status: return
+        }
+        let model = resident.model.reference
+        let snapshot = ReleasedSnapshot(model: model.name, chip: id, releasedAt: Date(), reason: reason)
+        released = (model, snapshot)
+        self.resident = nil
+        expiryRetry = nil
+        cancelTimer()
+        logger.info("Released \(model.name) on chip \(id): \(reason).")
+        if case .exited = notice { closeEngine() }
+    }
 
     private func setLifetime(_ lifetime: Lifetime) {
         expiryRetry = nil
@@ -595,6 +817,10 @@ actor Chip {
     }
 
     private func delayExpiry() {
+        guard resident != nil else {
+            expiryRetry = nil
+            return
+        }
         let index = min((expiryRetry?.index ?? -1) + 1, Self.expiryBackoff.count - 1)
         expiryRetry = (index, clock.now.advanced(by: Self.expiryBackoff[index]))
     }

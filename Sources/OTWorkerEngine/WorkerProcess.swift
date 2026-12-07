@@ -8,12 +8,17 @@ import Darwin
 #endif
 
 struct WorkerProcess: Sendable {
+    struct ExitStatus: Sendable {
+        let description: String
+        let code: Int
+    }
+
     enum Event: Sendable {
         case frame(IncomingFrame)
         case stderr(String)
         case pipeClosed(String?)
         case protocolError(WorkerEngineError)
-        case exited(Result<String, any Error>)
+        case exited(Result<ExitStatus, any Error>)
     }
 
     private(set) var input: AsyncStream<[UInt8]>.Continuation?
@@ -78,7 +83,7 @@ struct WorkerProcess: Sendable {
         if isolateProcessGroup { options.processGroupID = 0 }
         let teardown: [TeardownStep] = [.gracefulShutDown(allowedDurationToNextStep: .seconds(5))]
         options.teardownSequence = teardown
-        let exit: Result<String, any Error>
+        let exit: Result<ExitStatus, any Error>
         do {
             let result = try await Subprocess.run(
                 executable,
@@ -154,7 +159,12 @@ struct WorkerProcess: Sendable {
                     await Task.detached { await waitForExit(processID) }.value
                 }
             }
-            exit = .success(String(describing: result.terminationStatus))
+            let code: Int
+            switch result.terminationStatus {
+            case .exited(let status): code = Int(status)
+            case .signaled(let signal): code = 128 + Int(signal)
+            }
+            exit = .success(ExitStatus(description: String(describing: result.terminationStatus), code: code))
         } catch {
             exit = .failure(error)
         }

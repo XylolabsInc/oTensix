@@ -41,6 +41,12 @@ export TT_METAL_RUNTIME_ROOT="$TT_METAL_SRC"
 Set `OTENSIX_PYTHON` or `OTENSIX_WORKER_COMMAND` to override the configured worker Python or worker command.
 `OTENSIX_KEEP_ALIVE` defaults to 5 minutes and `OTENSIX_START_TIMEOUT` to 2 minutes.
 
+Worker protocol 1 also permits two optional worker-to-server frames: `{"type":"released","reason":"..."}`
+when idle or before a request's first token or result (followed by its `error` reply), never after a token; and
+`{"type":"status","detail":"..."}` between `load` and `loaded`.
+The worker remains available for another `load` after a release. Both values are single lines of at most 200 characters;
+control characters are removed. The server sends no reply to either frame.
+
 ## Quick start
 
 ```sh

@@ -24,9 +24,15 @@ struct GenerationResult {
     var evalDuration: Int64 = 0
 }
 
+enum GenerationNotice {
+    case reloading
+    case status(String)
+}
+
 extension Server {
     func generate(
-        _ input: GenerationInput, logger: Logger, onText: ((GenerationText) throws -> Void)? = nil
+        _ input: GenerationInput, logger: Logger, onNotice: ((GenerationNotice) throws -> Void)? = nil,
+        onText: ((GenerationText) throws -> Void)? = nil
     ) async throws -> GenerationResult {
         let clock = ContinuousClock()
         let start = clock.now
@@ -115,6 +121,8 @@ extension Server {
                 try Task.checkCancellation()
                 switch event {
                 case .queued(let position): logger.debug("Generation queued at position \(position).")
+                case .reloading: try onNotice?(.reloading)
+                case .loadStatus(let detail): try onNotice?(.status(detail))
                 case .loaded(_, let seconds): result.loadDuration = nanoseconds(seconds)
                 case .engine(.token(let id)):
                     if firstToken == nil { firstToken = clock.now }

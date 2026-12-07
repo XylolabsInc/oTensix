@@ -99,7 +99,12 @@ extension Server {
                     }
                 }
 
-                let result = try await generate(input, logger: context.logger) { delta in
+                let result = try await generate(input, logger: context.logger, onNotice: { notice in
+                    switch notice {
+                    case .reloading: try output.comment("reloading \(input.model)")
+                    case .status(let detail): try output.comment(detail)
+                    }
+                }) { delta in
                     try sendRole()
                     let choice = chat ? Completion.Choice(delta: .init(content: delta.content))
                         : Completion.Choice(text: delta.content)

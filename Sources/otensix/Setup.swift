@@ -17,7 +17,7 @@ struct Setup: AsyncParsableCommand {
     )
 
     static let repositoryURL = "https://github.com/XylolabsInc/tensix-runner.git"
-    static let pinnedCommit = "4c0714654cff1c5afc0f8d823c553c62610c1bb4"
+    static let pinnedCommit = "3a18af85ca7ab3c93877ef2eb385626ae776437d"
 
     enum SimulatorArch: String, ExpressibleByArgument {
         case bh, wh

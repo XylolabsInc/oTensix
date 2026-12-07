@@ -26,7 +26,7 @@ With `--trace`, tensix-runner's per-token host work is small: it copies a token 
 | `unload` | `unloaded` |
 
 - **What path A needs from tensix-runner:** one new file, `serve_worker.py`.
-- **Cost of path A:** the host needs Python 3.12, the ttnn wheel and torch. The ttnn wheel exists for Linux x86_64 only (`ttnn-0.83.0-cp312-...manylinux_2_34_x86_64.whl` on PyPI; tensix-runner pins 0.81.1).
+- **Cost of path A:** the host needs Python 3.12, the ttnn wheel and torch. The ttnn wheel exists for Linux x86_64 only (`ttnn-0.83.0-cp312-...manylinux_2_34_x86_64.whl` on PyPI; tensix-runner pins 0.83.0).
 
 ### Path B: a native Swift engine over a thin `extern "C"` shim
 **Why a C shim rather than Swift's direct C++ interop.** Swift's C++ interop has these limits (https://swift.org/documentation/cxx-interop/status):
@@ -183,7 +183,7 @@ aliases.json                                "qwen3:4b" -> {repo: Xylolabs/Qwen3-
 ## 5. Risks
 - **Card runs.** Path B's main per-token path (trace replay) and every host-CPU comparison need a card.
 - **ttnn churn.** 0.81.1 to 0.83.0 removed and deprecated host APIs within about a month.
-  - Mitigation: pin v0.81.1, matching tensix-runner. Keep every ttnn call inside the shim, so the Swift side does not change.
+  - Mitigation: the worker follows tensix-runner's pin; the native shim stays at v0.81.1. Keep every ttnn call inside the shim, so the Swift side does not change.
   - CI builds the shim against both the pinned tag and the newest tag, so breaks show up early.
   - The shim must use the same compiler and C++ standard library (clang-20, libstdc++) as the tt-metal build.
   - Build tt-metal from source for the shim.

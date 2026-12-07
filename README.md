@@ -8,7 +8,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <a href="https://www.swift.org/install/linux/"><img alt="Swift 6.4" src="https://img.shields.io/badge/Swift-6.4-F05138"></a>
-  <a href="https://github.com/tenstorrent/tt-metal/releases/tag/v0.81.1"><img alt="TT-NN 0.81.1" src="https://img.shields.io/badge/TT--NN-0.81.1-5B2C83"></a>
+  <a href="https://github.com/tenstorrent/tt-metal/releases/tag/v0.83.0"><img alt="TT-NN 0.83.0" src="https://img.shields.io/badge/TT--NN-0.83.0-5B2C83"></a>
 </p>
 
 oTensix pulls, runs and serves LLMs on Tenstorrent Tensix chips or the ttsim simulator, with Ollama-style and
@@ -22,7 +22,7 @@ Linux x86_64 with Swift 6.4.3 and Python 3.12:
 git clone https://github.com/XylolabsInc/oTensix.git && cd oTensix
 swift build -c release && export PATH="$PWD/.build/release:$PATH"
 
-# Worker engine (default): tensix-runner with ttnn 0.81.1.
+# Worker engine (default): tensix-runner with ttnn 0.83.0.
 # On a machine with a card, drop --ttsim bh.
 otensix setup --ttsim bh
 

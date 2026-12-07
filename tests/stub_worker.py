@@ -37,6 +37,9 @@ def main():
             elif kind == "unload":
                 send(type="unloaded")
             elif kind == "generate":
+                if path := os.environ.get("OTENSIX_STUB_REQUEST"):
+                    with open(path, "w") as request_file:
+                        json.dump(request, request_file)
                 send(type="token", id=request["id"], t=0)
                 send(type="done", id=request["id"], reason="length", n_prompt=len(request["tokens"]),
                      n_new=1, prefill_s=0, decode_s=0, cpu_s=0)

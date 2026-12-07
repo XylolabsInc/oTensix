@@ -22,8 +22,13 @@ public struct OTPrompt: Sendable {
 
     public init(exportDirectory: URL) async throws {
         let template = try PromptTemplate(directory: exportDirectory)
-        let stopIDs = try StopConfiguration.load(from: exportDirectory)
+        var stopIDs = try StopConfiguration.load(from: exportDirectory)
         let tokenizer = try await AutoTokenizer.from(modelFolder: exportDirectory)
+        // A missing token can resolve to the tokenizer's unknown-token ID.
+        if let eosToken = template.eosToken, let id = tokenizer.convertTokenToId(eosToken),
+           tokenizer.convertIdToToken(id) == eosToken {
+            stopIDs.insert(UInt32(id))
+        }
 
         self.tokenizer = tokenizer
         self.template = template

@@ -35,7 +35,7 @@ struct PromptTemplate: Sendable {
 
     private let source: String?
     let bosToken: String
-    private let eosToken: String
+    let eosToken: String?
 
     var hasChatTemplate: Bool { source != nil }
 
@@ -58,7 +58,7 @@ struct PromptTemplate: Sendable {
             )
         }
         bosToken = tokens.bosToken?.content ?? ""
-        eosToken = tokens.eosToken?.content ?? ""
+        eosToken = tokens.eosToken?.content
     }
 
     func render(_ messages: [ChatMessage], thinking: Bool, detectReasoning: Bool = false) throws -> ChatPrompt {
@@ -69,7 +69,7 @@ struct PromptTemplate: Sendable {
             "add_generation_prompt": .boolean(true),
             "enable_thinking": .boolean(thinking),
             "bos_token": .string(bosToken),
-            "eos_token": .string(eosToken),
+            "eos_token": .string(eosToken ?? ""),
         ]
         let text = try template.render(context)
         guard detectReasoning else { return ChatPrompt(text: text, startsInReasoning: false) }

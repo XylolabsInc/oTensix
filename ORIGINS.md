@@ -56,7 +56,7 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/OTPrompt/ChatTemplateSource.swift` | ours |  | 26 | 1 |  |
 | `Sources/OTPrompt/ImagePrompt.swift` | ours |  | 31 | 1 | image chat template parts and token validation |
 | `Sources/OTPrompt/IncrementalDetokenizer.swift` | ours |  | 19 | 1 | behaves as tensix-runner's text stream (holds back incomplete UTF-8) |
-| `Sources/OTPrompt/OTPrompt.swift` | ours |  | 32 | 1 |  |
+| `Sources/OTPrompt/OTPrompt.swift` | ours |  | 35 | 1 |  |
 | `Sources/OTPrompt/PromptTemplate.swift` | ours |  | 86 | 1 | behaves as tensix-runner's chat template and BOS rules |
 | `Sources/OTPrompt/StopConfiguration.swift` | ours |  | 22 | 1 | behaves as tensix-runner's stop-id rules |
 | `Sources/OTPrompt/ThinkSplitter.swift` | ours |  | 22 | 1 |  |
@@ -133,7 +133,8 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `shim/trace.cpp` | ours |  | 19 | 1 |  |
 | `tests/serve-shutdown.sh` | ours |  | 80 | 3 | serve signal and worker shutdown checks |
 | `tests/settings.sh` | ours |  | 126 | 5 | keep-alive and worker start timeout checks |
-| `tests/stub_worker.py` | ours |  | 20 | 1 | protocol 1 worker for shutdown and settings checks |
+| `tests/stop-configuration.sh` | ours |  | 77 | 4 | tokenizer EOS stop-ID checks |
+| `tests/stub_worker.py` | ours |  | 23 | 1 | protocol 1 worker for shutdown, settings and stop-ID checks |
 
 ## Method
 
@@ -155,8 +156,10 @@ Jinja `for call in` loop variables in `PromptTemplate.swift`.
 counted on 2026-12-07, the same way.
 `README.md`, the nine `Sources/` files changed for the keep-alive and worker start timeout settings,
 `tests/settings.sh` and `tests/stub_worker.py` were counted on 2026-12-07, the same way.
+`Sources/OTPrompt/OTPrompt.swift`, `Sources/OTPrompt/PromptTemplate.swift`, `tests/stop-configuration.sh` and
+`tests/stub_worker.py` were counted again on 2026-12-07 after the tokenizer end-token fix, the same way.
 
-1. **Line comparison.** Of 6,621 lines compared, 161 are found in tt-metal's tree and 1 in
+1. **Line comparison.** Of 6,704 lines compared, 165 are found in tt-metal's tree and 1 in
    tensix-runner's. The lines found are SPDX license lines, `#include` lines of TT-NN and tt-metalium headers, calls
    of public APIs, fields of TT-NN's compute configuration and loop headers.
 2. **Tokens.** Each of the 90 `.swift`, `.c`, `.h`, `.cpp`, `.hpp`, module map and CMake files was

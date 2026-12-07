@@ -7,7 +7,7 @@ import PackageDescription
 
 let package = Package(
     name: "oTensix",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v26)],
     products: [
         .executable(name: "otensix", targets: ["otensix"])
     ],

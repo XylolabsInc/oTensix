@@ -42,7 +42,14 @@ static void* resolve(const char* symbol) {
 }
 
 // The bridge and the shared library have the same C signatures. Hide the bridge
-// symbols so the shared library resolves calls to its own implementation.
+// symbols so the shared library resolves calls to its own implementation. On macOS
+// two-level namespaces do that, and SwiftPM's link cannot see hidden symbols.
+#ifdef __APPLE__
+#define BRIDGE
+#else
+#define BRIDGE __attribute__((visibility("hidden")))
+#endif
+
 #define LOAD_TARGET(name) \
     typedef __typeof__(&otx_##name) function_type; \
     static _Atomic(function_type) cached; \
@@ -55,13 +62,13 @@ static void* resolve(const char* symbol) {
     }
 
 #define FORWARD(name, parameters, ...) \
-    __attribute__((visibility("hidden"))) int32_t otx_##name parameters { \
+    BRIDGE int32_t otx_##name parameters { \
         loader_error[0] = '\0'; \
         LOAD_TARGET(name) \
         return target ? target(__VA_ARGS__) : 1; \
     }
 
-__attribute__((visibility("hidden"))) const char* otx_last_error(void) {
+BRIDGE const char* otx_last_error(void) {
     if (loader_error[0]) {
         return loader_error;
     }

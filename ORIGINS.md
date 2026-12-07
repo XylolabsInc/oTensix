@@ -26,7 +26,7 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `README.md` | ours |  | 49 | 0 | documentation |
 | `Sources/CTTNN/include/module.modulemap` | ours |  | 1 | 1 | module map of the C library's header |
 | `Sources/CTTNN/include/otensix_tt.h` | ours |  | 94 | 1 | the C library's API |
-| `Sources/CTTNN/runtime.c` | ours |  | 86 | 1 | loads `libotensix_tt` with `dlopen` |
+| `Sources/CTTNN/runtime.c` | ours |  | 88 | 1 | loads `libotensix_tt` with `dlopen` |
 | `Sources/OTEngine/Forecast.swift` | ours |  | 13 | 1 | forecast request and result types of the Engine protocol |
 | `Sources/OTEngine/ForecastFeatureUnavailable.swift` | ours |  | 7 | 1 | error for a worker without the forecast feature |
 | `Sources/OTEngine/HostConfiguration.swift` | ours |  | 158 | 1 | config.json reading and writing and the host's worker-command rule |
@@ -153,7 +153,7 @@ Jinja `for call in` loop variables in `PromptTemplate.swift`.
 `Package.swift`, the eight `Sources/` files changed for the serve shutdown fix and the two files in `tests/` were
 counted on 2026-12-07, the same way.
 
-1. **Line comparison.** Of 6,429 lines compared, 156 are found in tt-metal's tree and 1 in
+1. **Line comparison.** Of 6,431 lines compared, 156 are found in tt-metal's tree and 1 in
    tensix-runner's. The lines found are SPDX license lines, `#include` lines of TT-NN and tt-metalium headers, calls
    of public APIs, fields of TT-NN's compute configuration and loop headers.
 2. **Tokens.** Each of the 90 `.swift`, `.c`, `.h`, `.cpp`, `.hpp`, module map and CMake files was

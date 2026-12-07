@@ -1,12 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Xylolabs
 import Foundation
+import OTEngine
 
 public enum KeepAlive: Sendable, Equatable, ExpressibleByStringLiteral,
     ExpressibleByIntegerLiteral, ExpressibleByFloatLiteral, Codable
 {
     case duration(String)
     case seconds(Double)
+
+    public static let defaultValue: KeepAlive = .seconds(300)
+
+    package static func resolveDefault(config: OtensixConfigFile, environment: [String: String]) throws -> KeepAlive {
+        try config.resolveSetting(
+            .keepAlive, environment: environment, defaultValue: defaultValue,
+            expected: "a number of seconds or a duration such as 15m, with a finite value below 9e9 seconds "
+                + "(0 to unload, negative to keep loaded)"
+        ) { value in
+            let keepAlive: KeepAlive
+            switch value {
+            case .number(let seconds): keepAlive = .seconds(seconds)
+            case .string(let duration): keepAlive = .duration(duration)
+            }
+            guard (try? keepAlive.parse()) != nil else { return nil }
+            return keepAlive
+        }
+    }
 
     public init(stringLiteral value: String) { self = .duration(value) }
     public init(integerLiteral value: Int) { self = .seconds(Double(value)) }

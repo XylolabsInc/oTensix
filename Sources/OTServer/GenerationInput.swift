@@ -29,7 +29,10 @@ struct GenerationInput: Sendable {
     var maxSeq: Int { ((numCtx + 31) / 32) * 32 }
     var hasInput: Bool { route.isChat ? !messages.isEmpty : !prompt.isEmpty || !messages.isEmpty || image != nil }
 
-    init(_ body: GenerationBody, route: GenerationRoute, strictSampling: Bool, defaultContextLength: Int) throws {
+    init(
+        _ body: GenerationBody, route: GenerationRoute, strictSampling: Bool,
+        defaultContextLength: Int, defaultKeepAlive: KeepAlive
+    ) throws {
         try body.validate(for: route)
         self.route = route
         guard !body.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -43,7 +46,7 @@ struct GenerationInput: Sendable {
         think = !route.isOpenAI && body.think == true
         stream = body.stream ?? !route.isOpenAI
         includeUsage = body.streamOptions?.includeUsage == true
-        keepAlive = route.isOpenAI ? .seconds(300) : body.keepAlive ?? .seconds(300)
+        keepAlive = route.isOpenAI ? defaultKeepAlive : body.keepAlive ?? defaultKeepAlive
         stops = (route.isOpenAI ? body.stop : body.options?.stop)?.values ?? []
         numCtx = body.options?.numCtx ?? defaultContextLength
         guard numCtx > 0, numCtx <= Int.max - 31 else {

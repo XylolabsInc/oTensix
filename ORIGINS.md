@@ -23,13 +23,13 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `MODELS.md` | ours |  | 93 | 0 | the full list of models with short names, chips and checks |
 | `Package.resolved` | ours |  | 113 | 0 | dependency versions, written by SwiftPM |
 | `Package.swift` | ours |  | 36 | 1 | package manifest |
-| `README.md` | ours |  | 49 | 0 | documentation |
+| `README.md` | ours |  | 50 | 0 | documentation |
 | `Sources/CTTNN/include/module.modulemap` | ours |  | 1 | 1 | module map of the C library's header |
 | `Sources/CTTNN/include/otensix_tt.h` | ours |  | 94 | 1 | the C library's API |
 | `Sources/CTTNN/runtime.c` | ours |  | 88 | 1 | loads `libotensix_tt` with `dlopen` |
 | `Sources/OTEngine/Forecast.swift` | ours |  | 13 | 1 | forecast request and result types of the Engine protocol |
 | `Sources/OTEngine/ForecastFeatureUnavailable.swift` | ours |  | 7 | 1 | error for a worker without the forecast feature |
-| `Sources/OTEngine/HostConfiguration.swift` | ours |  | 158 | 1 | config.json reading and writing and the host's worker-command rule |
+| `Sources/OTEngine/HostConfiguration.swift` | ours |  | 184 | 1 | config.json reading and writing and the host's worker-command rule |
 | `Sources/OTEngine/ImageFeatureUnavailable.swift` | ours |  | 7 | 1 | worker image feature error |
 | `Sources/OTEngine/OTEngine.swift` | ours |  | 43 | 1 |  |
 | `Sources/OTNativeEngine/Device.swift` | ours |  | 49 | 1 |  |
@@ -61,16 +61,16 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/OTPrompt/StopConfiguration.swift` | ours |  | 22 | 1 | behaves as tensix-runner's stop-id rules |
 | `Sources/OTPrompt/ThinkSplitter.swift` | ours |  | 22 | 1 |  |
 | `Sources/OTScheduler/Chip.swift` | ours |  | 228 | 1 |  |
-| `Sources/OTScheduler/KeepAlive.swift` | ours |  | 32 | 1 |  |
+| `Sources/OTScheduler/KeepAlive.swift` | ours |  | 40 | 1 |  |
 | `Sources/OTScheduler/OTScheduler.swift` | ours |  | 108 | 1 |  |
-| `Sources/OTServer/Forecast.swift` | ours |  | 140 | 1 | POST /api/forecast |
+| `Sources/OTServer/Forecast.swift` | ours |  | 141 | 1 | POST /api/forecast |
 | `Sources/OTServer/Generation.swift` | ours |  | 90 | 1 |  |
-| `Sources/OTServer/GenerationInput.swift` | ours |  | 41 | 1 |  |
+| `Sources/OTServer/GenerationInput.swift` | ours |  | 42 | 1 |  |
 | `Sources/OTServer/HTTPResponse.swift` | ours |  | 71 | 1 |  |
 | `Sources/OTServer/ImageFiles.swift` | ours |  | 35 | 1 | request image storage |
 | `Sources/OTServer/ImageInput.swift` | ours |  | 29 | 1 | request image decoding |
 | `Sources/OTServer/Models.swift` | ours |  | 60 | 1 |  |
-| `Sources/OTServer/OTServer.swift` | ours |  | 42 | 1 |  |
+| `Sources/OTServer/OTServer.swift` | ours |  | 45 | 1 |  |
 | `Sources/OTServer/OllamaGeneration.swift` | ours |  | 22 | 1 |  |
 | `Sources/OTServer/OpenAIGeneration.swift` | ours |  | 56 | 1 |  |
 | `Sources/OTServer/Pull.swift` | ours |  | 17 | 1 |  |
@@ -92,16 +92,16 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/OTStore/StoreTransaction.swift` | ours |  | 111 | 1 |  |
 | `Sources/OTWorkerEngine/CommandRunner.swift` | ours |  | 88 | 1 | child process runner with a time limit and an output tail |
 | `Sources/OTWorkerEngine/FrameCodec.swift` | ours |  | 74 | 1 |  |
-| `Sources/OTWorkerEngine/OTWorkerEngine.swift` | ours |  | 279 | 2 |  |
+| `Sources/OTWorkerEngine/OTWorkerEngine.swift` | ours |  | 282 | 2 |  |
 | `Sources/OTWorkerEngine/WorkerCheck.swift` | ours |  | 56 | 1 | the worker start-up check |
-| `Sources/OTWorkerEngine/WorkerConfiguration.swift` | ours |  | 64 | 1 | worker Python and worker command resolution |
+| `Sources/OTWorkerEngine/WorkerConfiguration.swift` | ours |  | 79 | 1 | worker Python and worker command resolution |
 | `Sources/OTWorkerEngine/WorkerEngineError.swift` | ours |  | 21 | 1 |  |
 | `Sources/OTWorkerEngine/WorkerForecast.swift` | ours |  | 4 | 1 | forecast frames of the worker engine |
 | `Sources/OTWorkerEngine/WorkerGeneration.swift` | ours |  | 10 | 1 |  |
 | `Sources/OTWorkerEngine/WorkerMessages.swift` | ours |  | 67 | 1 |  |
 | `Sources/OTWorkerEngine/WorkerProcess.swift` | ours |  | 73 | 1 |  |
 | `Sources/OTWorkerEngine/WorkerProcessGroup.swift` | ours |  | 14 | 1 |  |
-| `Sources/otensix/Forecast.swift` | ours |  | 38 | 1 | otensix forecast |
+| `Sources/otensix/Forecast.swift` | ours |  | 39 | 1 | otensix forecast |
 | `Sources/otensix/ForecastCSV.swift` | ours |  | 103 | 1 | forecast CSV input and output |
 | `Sources/otensix/List.swift` | ours |  | 9 | 1 |  |
 | `Sources/otensix/Otensix.swift` | ours |  | 11 | 1 |  |
@@ -111,7 +111,7 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/otensix/Run.swift` | ours |  | 113 | 1 |  |
 | `Sources/otensix/RunInterrupts.swift` | ours |  | 35 | 1 |  |
 | `Sources/otensix/RunOutput.swift` | ours |  | 41 | 1 |  |
-| `Sources/otensix/Serve.swift` | ours |  | 60 | 1 |  |
+| `Sources/otensix/Serve.swift` | ours |  | 64 | 1 |  |
 | `Sources/otensix/ServeFakeEngine.swift` | ours |  | 70 | 1 | an engine without a device, for server checks |
 | `Sources/otensix/Setup.swift` | ours |  | 69 | 1 | otensix setup: installs the pinned tensix-runner and saves its Python |
 | `Sources/otensix/Show.swift` | ours |  | 15 | 1 |  |
@@ -132,7 +132,8 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `shim/tensor.cpp` | ours |  | 83 | 10 |  |
 | `shim/trace.cpp` | ours |  | 19 | 1 |  |
 | `tests/serve-shutdown.sh` | ours |  | 80 | 3 | serve signal and worker shutdown checks |
-| `tests/stub_worker.py` | ours |  | 19 | 1 | protocol 1 worker for shutdown checks |
+| `tests/settings.sh` | ours |  | 126 | 5 | keep-alive and worker start timeout checks |
+| `tests/stub_worker.py` | ours |  | 20 | 1 | protocol 1 worker for shutdown and settings checks |
 
 ## Method
 
@@ -152,8 +153,10 @@ were counted again on 2026-12-06 after adding Qwen4-35B-A3B and the latest model
 Jinja `for call in` loop variables in `PromptTemplate.swift`.
 `Package.swift`, the eight `Sources/` files changed for the serve shutdown fix and the two files in `tests/` were
 counted on 2026-12-07, the same way.
+`README.md`, the nine `Sources/` files changed for the keep-alive and worker start timeout settings,
+`tests/settings.sh` and `tests/stub_worker.py` were counted on 2026-12-07, the same way.
 
-1. **Line comparison.** Of 6,431 lines compared, 156 are found in tt-metal's tree and 1 in
+1. **Line comparison.** Of 6,621 lines compared, 161 are found in tt-metal's tree and 1 in
    tensix-runner's. The lines found are SPDX license lines, `#include` lines of TT-NN and tt-metalium headers, calls
    of public APIs, fields of TT-NN's compute configuration and loop headers.
 2. **Tokens.** Each of the 90 `.swift`, `.c`, `.h`, `.cpp`, `.hpp`, module map and CMake files was

@@ -27,7 +27,7 @@ public struct SchedulerRequest: Sendable {
     public init(
         model: SchedulerModel, ids: [UInt32], params: GenerateParams, numCtx: Int,
         trace: Bool = false, traceMB: Int = 0, kernels: Bool = false,
-        keepAlive: KeepAlive = .seconds(300)
+        keepAlive: KeepAlive = .defaultValue
     ) {
         self.model = model
         self.ids = ids
@@ -46,7 +46,7 @@ public struct SchedulerForecastRequest: Sendable {
     public let keepAlive: KeepAlive
 
     public init(
-        model: SchedulerModel, params: ForecastParams, keepAlive: KeepAlive = .seconds(300)
+        model: SchedulerModel, params: ForecastParams, keepAlive: KeepAlive = .defaultValue
     ) {
         self.model = model
         self.params = params

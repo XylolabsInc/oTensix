@@ -9,6 +9,7 @@ import Darwin
 
 public enum HostConfigurationError: Error, LocalizedError, CustomStringConvertible, Sendable, Equatable {
     case invalidConfig(path: String, reason: String)
+    case invalidEnvironment(variable: String, reason: String)
     case workerCommandRequired
     case ioError(path: String, action: String, reason: String)
 
@@ -16,6 +17,8 @@ public enum HostConfigurationError: Error, LocalizedError, CustomStringConvertib
         switch self {
         case .invalidConfig(let path, let reason):
             "otensix: invalid config file \(path): \(reason)"
+        case .invalidEnvironment(let variable, let reason):
+            "otensix: \(variable) \(reason)"
         case .workerCommandRequired:
             "otensix: this host opens devices only through its worker command; "
                 + "set OTENSIX_WORKER_COMMAND, or use ttsim (source tensix-runner's scripts/ttsim.sh)"
@@ -28,10 +31,38 @@ public enum HostConfigurationError: Error, LocalizedError, CustomStringConvertib
 }
 
 public struct OtensixConfigFile: Sendable, Equatable {
+    package enum Setting: String {
+        case keepAlive = "keep_alive"
+        case startTimeout = "start_timeout"
+
+        fileprivate var variable: String {
+            switch self {
+            case .keepAlive: "OTENSIX_KEEP_ALIVE"
+            case .startTimeout: "OTENSIX_START_TIMEOUT"
+            }
+        }
+    }
+
+    package enum SettingValue {
+        case number(Double)
+        case string(String)
+
+        fileprivate init?(_ value: JSONValue) {
+            switch value {
+            case .int(let number): self = .number(Double(number))
+            case .uint(let number): self = .number(Double(number))
+            case .double(let number): self = .number(number)
+            case .string(let string): self = .string(string)
+            default: return nil
+            }
+        }
+    }
+
     public let url: URL
     public let workerPython: String?
     public let workerCommand: [String]?
     public let requireWorkerCommand: Bool
+    private let settings: [String: JSONValue]
 
     public static func userHomeDirectory(
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -145,8 +176,28 @@ public struct OtensixConfigFile: Sendable, Equatable {
             url: url,
             workerPython: workerPython,
             workerCommand: workerCommand,
-            requireWorkerCommand: requireWorkerCommand
+            requireWorkerCommand: requireWorkerCommand,
+            settings: object.filter { Setting(rawValue: $0.key) != nil }
         )
+    }
+
+    package func resolveSetting<Value>(
+        _ setting: Setting, environment: [String: String], defaultValue: Value, expected: String,
+        parse: (SettingValue) -> Value?
+    ) throws -> Value {
+        let variable = setting.variable
+        if let raw = environment[variable], !raw.isEmpty {
+            let value = Double(raw).map(SettingValue.number) ?? .string(raw)
+            guard let parsed = parse(value) else {
+                throw HostConfigurationError.invalidEnvironment(variable: variable, reason: "must be \(expected)")
+            }
+            return parsed
+        }
+        guard let raw = settings[setting.rawValue], raw != .null else { return defaultValue }
+        guard let value = SettingValue(raw), let parsed = parse(value) else {
+            throw HostConfigurationError.invalidConfig(path: url.path, reason: "\(setting.rawValue) must be \(expected)")
+        }
+        return parsed
     }
 
     public static func writeWorkerPython(

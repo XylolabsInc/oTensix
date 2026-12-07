@@ -27,6 +27,7 @@ struct Forecast: AsyncParsableCommand {
 
     func run() async throws {
         let store = ModelStore()
+        let workerConfiguration = try WorkerConfiguration.resolve(home: store.home)
         let model: StoredModel
         do {
             model = try await store.model(name)
@@ -41,7 +42,7 @@ struct Forecast: AsyncParsableCommand {
         }
         let csv = try ForecastCSV.read(at: input)
         let log = try WorkerLog(home: store.home, verbose: verbose)
-        let worker = OTWorkerEngine(logger: log.logger, isolateProcessGroup: true)
+        let worker = OTWorkerEngine(configuration: workerConfiguration, logger: log.logger, isolateProcessGroup: true)
         let interrupts = RunInterrupts(
             engine: worker, exitAfterGeneration: true,
             cancel: { await worker.cancel() }, kill: { worker.killProcessGroup() }

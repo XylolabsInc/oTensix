@@ -3,6 +3,7 @@ import ArgumentParser
 import Dispatch
 import Foundation
 import Logging
+import OTEngine
 import OTScheduler
 import OTServer
 import OTStore
@@ -29,10 +30,11 @@ struct Serve: AsyncParsableCommand {
         guard deviceIDs.allSatisfy({ $0 >= 0 }) else {
             throw ValidationError("Device IDs must be nonnegative.")
         }
+        let environment = ProcessInfo.processInfo.environment
         let configuredContext: Int
         if let contextLength {
             configuredContext = contextLength
-        } else if let value = ProcessInfo.processInfo.environment["OTENSIX_CONTEXT_LENGTH"] {
+        } else if let value = environment["OTENSIX_CONTEXT_LENGTH"] {
             guard let parsed = Int(value) else {
                 throw ValidationError("OTENSIX_CONTEXT_LENGTH must be an integer of at least 32.")
             }
@@ -45,12 +47,14 @@ struct Serve: AsyncParsableCommand {
         }
         let roundedContext = ((configuredContext + 31) / 32) * 32
         let store = ModelStore()
+        let config = try OtensixConfigFile.load(home: store.home, environment: environment)
+        let defaultKeepAlive = try KeepAlive.resolveDefault(config: config, environment: environment)
         let logger = Logger(label: "otensix.serve")
         let workerConfiguration: WorkerConfiguration?
         if fakeEngine {
             workerConfiguration = nil
         } else {
-            let configuration = try WorkerConfiguration.resolve(home: store.home)
+            let configuration = try WorkerConfiguration.resolve(config: config, environment: environment)
             let check = try await WorkerCheck.run(configuration: configuration)
             logger.info("\(check.logMessage)")
             workerConfiguration = configuration
@@ -64,7 +68,8 @@ struct Serve: AsyncParsableCommand {
         }
         let interrupts = ServeInterrupts(scheduler: scheduler, logger: logger)
         let server = Server(
-            store: store, scheduler: scheduler, strictSampling: strictSampling, contextLength: roundedContext
+            store: store, scheduler: scheduler, strictSampling: strictSampling, contextLength: roundedContext,
+            defaultKeepAlive: defaultKeepAlive
         )
         do {
             try await server.run(on: address, shutdown: interrupts.shutdown)

@@ -60,14 +60,23 @@ public enum WorkerConfigurationError: Error, LocalizedError, CustomStringConvert
 }
 
 public struct WorkerConfiguration: Sendable, Equatable {
+    public static let defaultStartupTimeout: Duration = .seconds(120)
+    static let timeoutExpectation = "a positive number of seconds below 9e9"
+
     public let target: WorkerTarget
     public let configURL: URL
     public let requireWorkerCommand: Bool
+    public let startupTimeout: Duration
 
-    public init(target: WorkerTarget, configURL: URL, requireWorkerCommand: Bool = false) {
+    public init(
+        target: WorkerTarget, configURL: URL, requireWorkerCommand: Bool = false,
+        startupTimeout: Duration = defaultStartupTimeout
+    ) {
+        precondition(startupTimeout > .zero)
         self.target = target
         self.configURL = configURL
         self.requireWorkerCommand = requireWorkerCommand
+        self.startupTimeout = startupTimeout
     }
 
     public static func configURL(
@@ -97,13 +106,33 @@ public struct WorkerConfiguration: Sendable, Equatable {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> WorkerConfiguration {
         let config = try OtensixConfigFile.load(home: home, environment: environment)
+        return try resolve(config: config, environment: environment)
+    }
 
+    package static func resolve(config: OtensixConfigFile, environment: [String: String]) throws -> WorkerConfiguration {
+        let startupTimeout = try config.resolveSetting(
+            .startTimeout, environment: environment, defaultValue: defaultStartupTimeout, expected: timeoutExpectation
+        ) { value in
+            guard case .number(let seconds) = value else { return nil }
+            return positiveTimeout(seconds)
+        }
+        return WorkerConfiguration(
+            target: try resolveTarget(config: config, environment: environment),
+            configURL: config.url,
+            requireWorkerCommand: config.requireWorkerCommand,
+            startupTimeout: startupTimeout
+        )
+    }
+
+    static func positiveTimeout(_ seconds: Double) -> Duration? {
+        guard seconds > 0, seconds < 9_000_000_000 else { return nil }
+        let timeout = Duration.seconds(seconds)
+        return timeout > .zero ? timeout : nil
+    }
+
+    private static func resolveTarget(config: OtensixConfigFile, environment: [String: String]) throws -> WorkerTarget {
         if let command = resolveWorkerCommand(config: config, environment: environment) {
-            return WorkerConfiguration(
-                target: .command(command),
-                configURL: config.url,
-                requireWorkerCommand: config.requireWorkerCommand
-            )
+            return .command(command)
         }
 
         if config.requireWorkerCommand && !OtensixConfigFile.isSimulatorEnabled(environment: environment) {
@@ -111,29 +140,17 @@ public struct WorkerConfiguration: Sendable, Equatable {
         }
 
         if let envPython = environment["OTENSIX_PYTHON"], !envPython.isEmpty {
-            return WorkerConfiguration(
-                target: .python(OtensixConfigFile.expandTilde(envPython, environment: environment)),
-                configURL: config.url,
-                requireWorkerCommand: config.requireWorkerCommand
-            )
+            return .python(OtensixConfigFile.expandTilde(envPython, environment: environment))
         }
 
         if let configuredPython = config.workerPython, !configuredPython.isEmpty {
-            return WorkerConfiguration(
-                target: .python(OtensixConfigFile.expandTilde(configuredPython, environment: environment)),
-                configURL: config.url,
-                requireWorkerCommand: config.requireWorkerCommand
-            )
+            return .python(OtensixConfigFile.expandTilde(configuredPython, environment: environment))
         }
 
         let defaultPython = defaultCheckoutDirectory(environment: environment)
             .appendingPathComponent(".venv/bin/python").path
         if isExecutableFile(at: defaultPython) {
-            return WorkerConfiguration(
-                target: .python(defaultPython),
-                configURL: config.url,
-                requireWorkerCommand: config.requireWorkerCommand
-            )
+            return .python(defaultPython)
         }
 
         throw WorkerConfigurationError.noPythonFound

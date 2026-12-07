@@ -9,15 +9,17 @@ public struct Server: Sendable {
     let scheduler: Scheduler
     let strictSampling: Bool
     let contextLength: Int
+    let defaultKeepAlive: KeepAlive
 
     public init(
         store: ModelStore = ModelStore(), scheduler: Scheduler,
-        strictSampling: Bool = false, contextLength: Int = 4096
+        strictSampling: Bool = false, contextLength: Int = 4096, defaultKeepAlive: KeepAlive = .defaultValue
     ) {
         self.store = store
         self.scheduler = scheduler
         self.strictSampling = strictSampling
         self.contextLength = contextLength
+        self.defaultKeepAlive = defaultKeepAlive
     }
 
     public func run(on address: ServerAddress, shutdown: AsyncStream<Void>) async throws {
@@ -76,7 +78,8 @@ public struct Server: Sendable {
             throw HTTPError(.contentTooLarge)
         }
         let input = try GenerationInput(
-            body, route: route, strictSampling: strictSampling, defaultContextLength: contextLength
+            body, route: route, strictSampling: strictSampling, defaultContextLength: contextLength,
+            defaultKeepAlive: defaultKeepAlive
         )
         if route.isOpenAI { return try await openAIGeneration(input, context: context) }
         return try await ollamaGeneration(input, context: context)

@@ -131,7 +131,7 @@ private struct ForecastBody: Decodable, Sendable {
     let model: String
     let horizon: Int
     let series: ForecastSeries
-    let keepAlive: KeepAlive
+    let keepAlive: KeepAlive?
 
     enum CodingKeys: String, CodingKey {
         case model, horizon, series
@@ -179,7 +179,7 @@ private struct ForecastBody: Decodable, Sendable {
         }
         let series = try fields.decode(ForecastSeries.self, forKey: .series)
 
-        let keepAlive: KeepAlive
+        let keepAlive: KeepAlive?
         if fields.contains(.keepAlive), try !fields.decodeNil(forKey: .keepAlive) {
             if (try? fields.decode(Bool.self, forKey: .keepAlive)) != nil {
                 throw APIError.badRequest("Invalid field 'keep_alive'.", param: "keep_alive")
@@ -194,7 +194,7 @@ private struct ForecastBody: Decodable, Sendable {
                 throw APIError.badRequest("Invalid field 'keep_alive'.", param: "keep_alive")
             }
         } else {
-            keepAlive = .seconds(300)
+            keepAlive = nil
         }
 
         self.model = model
@@ -415,7 +415,7 @@ extension Server {
             let scheduled = SchedulerForecastRequest(
                 model: SchedulerModel(reference, sizeBytes: UInt64(model.size)),
                 params: ForecastParams(series: body.series.values, horizon: body.horizon),
-                keepAlive: body.keepAlive
+                keepAlive: body.keepAlive ?? defaultKeepAlive
             )
             let result = try await scheduler.forecast(scheduled)
             try Task.checkCancellation()

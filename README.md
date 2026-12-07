@@ -39,6 +39,7 @@ export TT_METAL_RUNTIME_ROOT="$TT_METAL_SRC"
 ```
 
 Set `OTENSIX_PYTHON` or `OTENSIX_WORKER_COMMAND` to override the configured worker Python or worker command.
+`OTENSIX_KEEP_ALIVE` defaults to 5 minutes and `OTENSIX_START_TIMEOUT` to 2 minutes.
 
 ## Quick start
 

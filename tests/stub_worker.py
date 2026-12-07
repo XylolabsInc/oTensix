@@ -5,6 +5,7 @@ import os
 import signal
 import struct
 import sys
+import time
 
 
 def send(**reply):
@@ -28,9 +29,13 @@ def main():
             kind = request["type"]
             print(kind, file=log)
             if kind == "hello":
+                if delay := os.environ.get("OTENSIX_STUB_HELLO_DELAY"):
+                    time.sleep(float(delay))
                 send(type="hello", proto=1, tensix_runner="stub", ttnn="stub", device=device, features=[])
             elif kind == "load":
                 send(type="loaded", family="qwen3", max_seq=request["max_seq"], seconds=0, device=device)
+            elif kind == "unload":
+                send(type="unloaded")
             elif kind == "generate":
                 send(type="token", id=request["id"], t=0)
                 send(type="done", id=request["id"], reason="length", n_prompt=len(request["tokens"]),

@@ -29,7 +29,7 @@ public actor OTWorkerEngine: Engine {
     private let configuration: WorkerConfiguration?
     private let logger: Logger
     private let isolateProcessGroup: Bool
-    private let startupTimeout: Duration
+    private let startupTimeout: Duration?
     private let shutdownTimeout: Duration
     private let cancellationTimeoutOverride: Duration?
     private let preparing = Mutex<[WorkerGeneration]>([])
@@ -39,6 +39,7 @@ public actor OTWorkerEngine: Engine {
     private var exitingWorker: WorkerExit?
     private var outgoing: AsyncStream<[UInt8]>.Continuation? { process?.input }
     private var startupHello: WorkerHello?
+    private var resolvedStartupTimeout = WorkerConfiguration.defaultStartupTimeout
     private var loadedOnSimulator = false
     private var helloTimer: Task<Void, Never>?
     private var shutdownTimer: Task<Void, Never>?
@@ -58,11 +59,12 @@ public actor OTWorkerEngine: Engine {
         configuration: WorkerConfiguration? = nil,
         logger: Logger = Logger(label: "otensix.worker"),
         cancellationTimeout: Duration? = nil,
-        startupTimeout: Duration = .seconds(120),
+        startupTimeout: Duration? = nil,
         shutdownTimeout: Duration = .seconds(30),
         isolateProcessGroup: Bool = false
     ) {
-        precondition(startupTimeout > .zero && shutdownTimeout > .zero)
+        precondition(shutdownTimeout > .zero)
+        if let startupTimeout { precondition(startupTimeout > .zero) }
         if let cancellationTimeout { precondition(cancellationTimeout > .zero) }
         let environment = ProcessInfo.processInfo.environment
         self.configuration = configuration
@@ -76,12 +78,11 @@ public actor OTWorkerEngine: Engine {
 
     private static func timeout(from value: String?, logger: Logger) -> Duration? {
         guard let value else { return nil }
-        if let seconds = Double(value), seconds > 0, seconds < 9_000_000_000 {
-            let timeout = Duration.seconds(seconds)
-            if timeout > .zero { return timeout }
+        if let seconds = Double(value), let timeout = WorkerConfiguration.positiveTimeout(seconds) {
+            return timeout
         }
         if !warnedInvalidCancellationTimeout.exchange(true, ordering: .relaxed) {
-            logger.warning("Ignoring invalid OTENSIX_CANCEL_TIMEOUT. Expected a positive number of seconds below 9e9.")
+            logger.warning("Ignoring invalid OTENSIX_CANCEL_TIMEOUT. Expected \(WorkerConfiguration.timeoutExpectation).")
         }
         return nil
     }
@@ -238,7 +239,7 @@ public actor OTWorkerEngine: Engine {
                     return
                 }
                 pending = Pending(expected: expecting, receiver: .caller(id, continuation))
-                if expecting == .hello { watchHello() }
+                if expecting == .hello { watchHello(after: resolvedStartupTimeout) }
                 outgoing.yield(frame)
             }
         } onCancel: {
@@ -541,7 +542,8 @@ public actor OTWorkerEngine: Engine {
     }
 
     private func launch() throws {
-        let target = try (configuration ?? WorkerConfiguration.resolve()).target
+        let resolved = try configuration ?? WorkerConfiguration.resolve()
+        resolvedStartupTimeout = startupTimeout ?? resolved.startupTimeout
         let hello = try FrameCodec.encode(WorkerRequest(type: .hello, proto: 1))
         startupHello = nil
         loadedOnSimulator = false
@@ -549,16 +551,16 @@ public actor OTWorkerEngine: Engine {
         issue = nil
         pending = Pending(expected: .hello, receiver: .startup)
         if isolateProcessGroup && !processGroup.beginLaunch() { throw WorkerEngineError.closed }
-        process = WorkerProcess(target: target, isolateProcessGroup: isolateProcessGroup, processGroup: processGroup) {
+        process = WorkerProcess(target: resolved.target, isolateProcessGroup: isolateProcessGroup, processGroup: processGroup) {
             [weak self] event in
             await self?.receive(event)
         }
         outgoing?.yield(hello)
-        watchHello()
+        watchHello(after: resolvedStartupTimeout)
     }
 
-    private func watchHello() {
-        helloTimer = watchdog(after: startupTimeout, error: .helloTimedOut(startupTimeout))
+    private func watchHello(after timeout: Duration) {
+        helloTimer = watchdog(after: timeout, error: .helloTimedOut(timeout))
     }
 
     private func watchExit() {

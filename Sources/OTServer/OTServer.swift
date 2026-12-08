@@ -35,15 +35,17 @@ public struct Server: Sendable {
         router.post("/api/generate") { request, context in try await generation(.generate, request, context) }
         router.post("/api/chat") { request, context in try await generation(.chat, request, context) }
         router.post("/api/forecast") { request, context in try await forecast(request, context: context) }
+        router.post("/api/embed") { request, context in try await embed(request, context: context, openAI: false) }
+        router.post("/api/embeddings") { _, _ -> Response in
+            throw APIError.badRequest("Use POST /api/embed for text embeddings.")
+        }
 
         router.get("/v1/models") { _, _ in try await openAIModels() }
         router.get("/v1/models/**") { request, _ in try await openAIModel(request) }
         router.post("/v1/completions") { request, context in try await generation(.completions, request, context) }
         router.post("/v1/chat/completions") { request, context in try await generation(.chatCompletions, request, context) }
 
-        for path in ["/api/embed", "/api/embeddings", "/v1/embeddings"] {
-            router.post(.init(path)) { _, _ -> Response in throw APIError.unsupported("embeddings") }
-        }
+        router.post("/v1/embeddings") { request, context in try await embed(request, context: context, openAI: true) }
 
         let app = Application(
             router: router,

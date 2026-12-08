@@ -24,7 +24,7 @@ enum IncomingFrame: Sendable {
 enum FrameCodec {
     static let limit = 16 * 1024 * 1024
 
-    static func encode(_ request: WorkerRequest) throws -> [UInt8] {
+    static func encode(_ request: some Encodable) throws -> [UInt8] {
         let json = try JSONEncoder().encode(request)
         guard json.count <= limit else { throw FrameError.tooLarge(json.count) }
         let count = UInt32(json.count)
@@ -87,7 +87,8 @@ struct FrameDecoder {
                         throw FrameError.invalidJSON("reply is not UTF-8")
                     }
                     do {
-                        frames.append(.reply(try jsonDecoder.decode(WorkerReply.self, from: data)))
+                        let reply = try jsonDecoder.decode(WorkerReply.self, from: data)
+                        frames.append(.reply(try reply.validatePayload(payload)))
                     } catch let error as DecodingError {
                         switch error {
                         case .keyNotFound(let key, _):
@@ -99,6 +100,10 @@ struct FrameDecoder {
                         @unknown default:
                             throw FrameError.invalidJSON(String(describing: error))
                         }
+                    } catch let error as WorkerEngineError {
+                        throw error
+                    } catch {
+                        throw FrameError.invalidJSON("invalid reply fields")
                     }
                 }
                 payload.removeAll(keepingCapacity: true)

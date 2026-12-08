@@ -69,7 +69,7 @@ public struct ModelStore: Sendable {
                 throw error
             }
             try await hub.shutdown()
-            return try install(Manifest(commit: commit, files: files, pulledAt: Date()), as: selected)
+            return try install(commit: commit, files: files, as: selected)
         }
     }
 
@@ -95,10 +95,23 @@ public struct ModelStore: Sendable {
     }
 
     public func model(_ name: String) async throws -> StoredModel {
-        try await withStoreLock(in: blobs.partial, exclusive: true) {
-            try recoverInstalls(in: home)
-            let stored = try installedName(for: name)
-            return try readManifest(stored, at: manifestURL(stored))
+        try await withModel(name) { $0 }
+    }
+
+    /// Read the manifest and any associated metadata under the same store lock.
+    package func withModel<T: Sendable>(
+        _ name: String, _ body: @Sendable (StoredModel) throws -> T
+    ) async throws -> T {
+        while true {
+            let result: T? = try await withStoreLock(in: blobs.partial, exclusive: false) {
+                guard try pendingInstalls(in: home).isEmpty else { return nil }
+                let stored = try installedName(for: name)
+                return .some(try body(readManifest(stored, at: manifestURL(stored))))
+            }
+            if let result { return result }
+            try await withStoreLock(in: blobs.partial, exclusive: true) {
+                try recoverInstalls(in: home)
+            }
         }
     }
 
@@ -249,10 +262,12 @@ public struct ModelStore: Sendable {
         }
     }
 
-    private func install(_ manifest: Manifest, as name: ModelName) throws -> StoredModel {
+    private func install(commit: String, files: [Manifest.File], as name: ModelName) throws -> StoredModel {
         let fm = FileManager.default
         let destination = modelURL(name)
         let manifestFile = manifestURL(name)
+        let record = InstallRecord()
+        let manifest = Manifest(commit: commit, files: files, pulledAt: Date(), installID: record.id)
         let data = try manifest.encoded()
         let stored = try StoredModel(name: name, directory: destination, manifest: manifest, data: data)
         if try attributesIfPresent(aliases) == nil {
@@ -263,7 +278,6 @@ public struct ModelStore: Sendable {
         let transaction = transactionURL(in: home, for: name)
         try fm.createDirectory(at: transaction.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.createDirectory(at: transaction, withIntermediateDirectories: false)
-        let record = InstallRecord()
         var ready = false
         defer { if !ready { try? discardInstall(in: home, name: name, record: record) } }
         try writeInstallRecord(record, in: transaction, home: home)

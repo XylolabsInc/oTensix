@@ -100,6 +100,7 @@ public enum SchedulerError: Error, Sendable, Equatable, CustomStringConvertible 
     case invalidKeepAlive(String)
     case insufficientMaxSeq(requested: Int, actual: Int)
     case tooManyReleases(String)
+    case workerExitUnconfirmed(Int)
     case shuttingDown
     case cancelledByShutdown
 
@@ -112,6 +113,7 @@ public enum SchedulerError: Error, Sendable, Equatable, CustomStringConvertible 
         case .insufficientMaxSeq(let requested, let actual):
             "engine loaded max_seq \(actual), requested at least \(requested)"
         case .tooManyReleases(let model): "model \(model) was released repeatedly; reload limit of 2 reached"
+        case .workerExitUnconfirmed(let chip): "chip \(chip) is unavailable because the previous worker has not exited"
         case .shuttingDown: "server is shutting down"
         case .cancelledByShutdown: "request canceled"
         }
@@ -197,6 +199,26 @@ public actor Scheduler {
                 throw CancellationError()
             }
             stream = await chip.enqueueForecast(prepared)
+        }
+        var iterator = stream.makeAsyncIterator()
+        guard let result = try await iterator.next() else {
+            throw CancellationError()
+        }
+        return result
+    }
+
+    package func embed(_ request: SchedulerEmbeddingRequest) async throws -> SchedulerEmbeddingResult {
+        guard !isShuttingDown else { throw SchedulerError.shuttingDown }
+        let prepared = try PreparedEmbedding(request)
+        let stream: AsyncThrowingStream<SchedulerEmbeddingResult, any Error>
+        await acquireRouting()
+        do {
+            defer { releaseRouting() }
+            guard !isShuttingDown else { throw SchedulerError.shuttingDown }
+            guard let chip = await pickChip(for: request.model) else {
+                throw CancellationError()
+            }
+            stream = await chip.enqueueEmbedding(prepared)
         }
         var iterator = stream.makeAsyncIterator()
         guard let result = try await iterator.next() else {

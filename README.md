@@ -85,6 +85,8 @@ otensix run qwen3:1.7b "Why is the sky blue?" --max-new 4 --engine native
 
 `otensix serve` answers Ollama-style `/api` and OpenAI-style `/v1` requests. Decoding is greedy.
 
+Use `otensix embed MODEL TEXT...`, `POST /api/embed`, or `POST /v1/embeddings` with a text embedding export.
+
 ```sh
 curl http://127.0.0.1:11435/v1/chat/completions \
   -H 'Content-Type: application/json' \

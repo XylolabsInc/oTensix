@@ -45,7 +45,6 @@ struct Serve: AsyncParsableCommand {
         guard configuredContext >= 32, configuredContext <= Int.max - 31 else {
             throw ValidationError("Context length must be at least 32 and small enough to round up.")
         }
-        let roundedContext = ((configuredContext + 31) / 32) * 32
         let store = ModelStore()
         let config = try OtensixConfigFile.load(home: store.home, environment: environment)
         let defaultKeepAlive = try KeepAlive.resolveDefault(config: config, environment: environment)
@@ -68,7 +67,7 @@ struct Serve: AsyncParsableCommand {
         }
         let interrupts = ServeInterrupts(scheduler: scheduler, logger: logger)
         let server = Server(
-            store: store, scheduler: scheduler, strictSampling: strictSampling, contextLength: roundedContext,
+            store: store, scheduler: scheduler, strictSampling: strictSampling, contextLength: configuredContext,
             defaultKeepAlive: defaultKeepAlive
         )
         do {

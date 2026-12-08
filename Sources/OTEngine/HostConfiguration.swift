@@ -372,7 +372,7 @@ public struct OtensixConfigFile: Sendable, Equatable {
     }
 }
 
-private enum JSONValue: Codable, Sendable, Equatable {
+enum JSONValue: Codable, Sendable, Equatable {
     case null
     case bool(Bool)
     case int(Int64)

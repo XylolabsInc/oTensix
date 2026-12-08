@@ -18,10 +18,12 @@ public struct Manifest: Codable, Sendable {
     public let commit: String
     public let files: [File]
     public let pulledAt: Date
+    public let installID: UUID?
 
     private enum CodingKeys: String, CodingKey {
         case commit, files
         case pulledAt = "pulled_at"
+        case installID = "install_id"
     }
 
     func encoded() throws -> Data {
@@ -39,6 +41,9 @@ public struct StoredModel: Sendable {
     public let directory: URL
     public let manifest: Manifest
     public let size: Int64
+
+    // Use the manifest digest for installs from older versions.
+    package var installID: String { manifest.installID?.uuidString ?? digest }
 
     init(name: ModelName, directory: URL, manifest: Manifest, data: Data) throws {
         var size: Int64 = 0

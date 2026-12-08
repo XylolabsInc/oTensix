@@ -50,6 +50,9 @@ extension Server {
                 param: "model"
             )
         }
+        guard !EmbeddingExport.hasMetadata(in: model.directory) else {
+            throw APIError.badRequest("Model '\(input.model)' is an embedding model; use POST /api/embed.", param: "model")
+        }
 
         try Task.checkCancellation()
         let imagePrompt: ImagePrompt?

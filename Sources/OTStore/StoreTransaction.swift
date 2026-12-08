@@ -47,18 +47,25 @@ private func readInstallRecord(in transaction: URL) throws -> InstallRecord? {
     return try JSONDecoder().decode(InstallRecord.self, from: readBoundedData(at: url, size: size, label: url.path))
 }
 
-func recoverInstalls(in home: URL) throws {
+func pendingInstalls(in home: URL) throws -> [URL] {
     let root = home.appendingPathComponent("transactions/hf.co", isDirectory: true)
+    var pending: [URL] = []
     for org in try children(of: root) where org.hasDirectoryPath {
         for repo in try children(of: org) where repo.hasDirectoryPath {
-            for transaction in try children(of: repo) where transaction.hasDirectoryPath {
-                let name = try ModelName(
-                    repo: org.lastPathComponent + "/" + repo.lastPathComponent,
-                    diskVariant: transaction.lastPathComponent
-                )
-                try finishInstall(in: home, name: name)
-            }
+            pending += try children(of: repo).filter(\.hasDirectoryPath)
         }
+    }
+    return pending
+}
+
+func recoverInstalls(in home: URL) throws {
+    for transaction in try pendingInstalls(in: home) {
+        let repo = transaction.deletingLastPathComponent()
+        let name = try ModelName(
+            repo: repo.deletingLastPathComponent().lastPathComponent + "/" + repo.lastPathComponent,
+            diskVariant: transaction.lastPathComponent
+        )
+        try finishInstall(in: home, name: name)
     }
 }
 

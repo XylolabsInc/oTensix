@@ -31,6 +31,12 @@ public struct WorkerHello: Sendable, Equatable {
             throw ForecastFeatureUnavailable(installedVersion: tensixRunner)
         }
     }
+
+    func requireEmbedding() throws {
+        guard features.contains("embed") else {
+            throw EmbeddingError("The installed worker (\(tensixRunner)) does not support embeddings.", param: "model")
+        }
+    }
 }
 
 enum RequestType: String, Codable, Sendable {
@@ -65,6 +71,7 @@ struct WorkerRequest: Codable, Sendable {
 
 enum ReplyType: String, Decodable, Sendable {
     case hello, loaded, token, done, forecastResult = "forecast_result", error, encoded, rendered, unloaded
+    case embedStart = "embed_start", embedResult = "embed_result"
     case released, status
 }
 
@@ -74,6 +81,8 @@ enum WorkerReply: Decodable, Sendable {
     case token(id: String, UInt32)
     case done(id: String, DoneInfo)
     case forecastResult(id: String, ForecastResult)
+    case embedStart(id: String)
+    case embedResult(WorkerEmbeddingReply)
     case error(id: String?, WorkerEngineError)
     case encoded([UInt32])
     case rendered(String)
@@ -88,6 +97,8 @@ enum WorkerReply: Decodable, Sendable {
         case .token: .token
         case .done: .done
         case .forecastResult: .forecastResult
+        case .embedStart: .embedStart
+        case .embedResult: .embedResult
         case .error: .error
         case .encoded: .encoded
         case .rendered: .rendered
@@ -99,7 +110,7 @@ enum WorkerReply: Decodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case type, proto, tensixRunner = "tensix_runner", ttnn, device, family, maxSeq = "max_seq", seconds
-        case id, token = "t", kind, msg, ids, text, features, levels, quantiles, mean, reason, detail
+        case id, token = "t", kind, msg, param, ids, text, features, levels, quantiles, mean, reason, detail
     }
 
     init(from decoder: any Decoder) throws {
@@ -123,7 +134,7 @@ enum WorkerReply: Decodable, Sendable {
             let device = try fields.decode(DeviceInfo.self, forKey: .device)
             let maxSeq = try fields.decode(Int.self, forKey: .maxSeq)
             let seconds = try fields.decode(Double.self, forKey: .seconds)
-            guard device.grid.count == 2, maxSeq > 0, seconds >= 0 else {
+            guard device.grid.count == 2, maxSeq > 0, seconds.isFinite, seconds >= 0 else {
                 throw WorkerEngineError.protocolViolation("loaded has an invalid device grid, max_seq, or seconds")
             }
             self = .loaded(LoadInfo(
@@ -156,10 +167,22 @@ enum WorkerReply: Decodable, Sendable {
                 ForecastResult(levels: levels, quantiles: quantiles, mean: mean, seconds: seconds)
             )
         case .error:
-            self = .error(id: try fields.decodeIfPresent(String.self, forKey: .id), .worker(
-                kind: try fields.decode(String.self, forKey: .kind),
-                message: try fields.decode(String.self, forKey: .msg)
+            let kind = try fields.decode(String.self, forKey: .kind)
+            let id = try fields.decodeIfPresent(String.self, forKey: .id)
+            let message = try fields.decode(String.self, forKey: .msg)
+            if kind == "internal", try fields.decodeIfPresent(String.self, forKey: .reason) == "reply_too_large" {
+                self = .error(id: id, .replyTooLarge(message))
+                return
+            }
+            self = .error(id: id, .worker(
+                kind: kind,
+                message: message,
+                param: kind == "embed" ? try fields.decodeIfPresent(String.self, forKey: .param) : nil
             ))
+        case .embedStart:
+            self = .embedStart(id: try fields.decode(String.self, forKey: .id))
+        case .embedResult:
+            self = .embedResult(try WorkerEmbeddingReply(from: decoder))
         case .encoded:
             self = .encoded(try fields.decode([UInt32].self, forKey: .ids))
         case .rendered:
@@ -171,6 +194,26 @@ enum WorkerReply: Decodable, Sendable {
         case .status:
             self = .status(Self.oneLine(try fields.decode(String.self, forKey: .detail)))
         }
+    }
+
+    func validatePayload(_ bytes: [UInt8]) throws -> Self {
+        switch self {
+        case .loaded(var info):
+            if let fields = try? JSONFields(bytes[...]), let raw = fields["embedding"] {
+                info.embedding = try? EmbeddingMetadata(raw)
+                if info.embedding != nil, fields.integer("max_seq") != info.maxSeq {
+                    throw WorkerEngineError.protocolViolation("loaded has a non-integer embedding max_seq")
+                }
+            }
+            return .loaded(info)
+        case .embedResult(let result):
+            try result.validateWire(bytes)
+        case .embedStart, .error(id: .some, _):
+            _ = try JSONFields(bytes[...])
+        default:
+            break
+        }
+        return self
     }
 
     private static func oneLine(_ value: String) -> String {

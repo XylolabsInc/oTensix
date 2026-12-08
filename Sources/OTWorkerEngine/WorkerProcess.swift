@@ -16,6 +16,7 @@ struct WorkerProcess: Sendable {
     enum Event: Sendable {
         case frame(IncomingFrame)
         case stderr(String)
+        case stdoutDrained
         case pipeClosed(String?)
         case protocolError(WorkerEngineError)
         case exited(Result<ExitStatus, any Error>)
@@ -23,20 +24,19 @@ struct WorkerProcess: Sendable {
 
     private(set) var input: AsyncStream<[UInt8]>.Continuation?
     let task: Task<Void, Never>
-    private let kill: AsyncStream<Void>.Continuation
+    private let processGroup: WorkerProcessGroup
 
     init(
         target: WorkerTarget, isolateProcessGroup: Bool, processGroup: WorkerProcessGroup,
         event: @escaping @Sendable (Event) async -> Void
     ) {
         let (input, inputContinuation) = AsyncStream<[UInt8]>.makeStream()
-        let (kill, killContinuation) = AsyncStream<Void>.makeStream()
         self.input = inputContinuation
-        self.kill = killContinuation
+        self.processGroup = processGroup
         task = Task.detached {
             await Self.run(
                 target: target, isolateProcessGroup: isolateProcessGroup, input: input,
-                kill: kill, killContinuation: killContinuation, processGroup: processGroup, event: event
+                processGroup: processGroup, event: event
             )
         }
     }
@@ -47,11 +47,9 @@ struct WorkerProcess: Sendable {
     }
 
     func terminate(immediately: Bool) {
-        if immediately, case .enqueued = kill.yield(()) {
-            kill.finish()
-        } else {
-            task.cancel()
-        }
+        if immediately { processGroup.forceKill() }
+        // Cancel the pipe readers so Subprocess closes its descriptors when the body returns.
+        task.cancel()
     }
 
     // The process may outlive the engine after deinit closes its input.
@@ -71,12 +69,9 @@ struct WorkerProcess: Sendable {
         target: WorkerTarget,
         isolateProcessGroup: Bool,
         input: AsyncStream<[UInt8]>,
-        kill: AsyncStream<Void>,
-        killContinuation: AsyncStream<Void>.Continuation,
         processGroup: WorkerProcessGroup,
         event: @escaping @Sendable (Event) async -> Void
     ) async {
-        defer { killContinuation.finish() }
         let launchExecutable = target.launchExecutable
         let executable: Executable = launchExecutable.contains("/") ? .path(.init(launchExecutable)) : .name(launchExecutable)
         var options = PlatformOptions()
@@ -94,22 +89,25 @@ struct WorkerProcess: Sendable {
                 output: .sequence,
                 error: .sequence
             ) { execution in
-                if isolateProcessGroup { processGroup.set(execution.processIdentifier.value) }
-                defer { if isolateProcessGroup { processGroup.clear() } }
+                let processID = execution.processIdentifier.value
+                processGroup.set(processID)
+                defer { processGroup.clear() }
                 await withTaskGroup(of: Void.self) { group in
                     group.addTask {
-                        defer { killContinuation.finish() }
                         var decoder = FrameDecoder()
                         do {
                             for try await buffer in execution.standardOutput {
+                                try Task.checkCancellation()
                                 try buffer.withUnsafeBytes { try decoder.append($0) }
                                 for frame in decoder.frames {
+                                    try Task.checkCancellation()
                                     await event(.frame(frame))
                                 }
                                 decoder.clearFrames()
                             }
+                            try Task.checkCancellation()
                             try decoder.finish()
-                            await event(.pipeClosed(nil))
+                            await event(.stdoutDrained)
                         } catch let error as WorkerEngineError {
                             await event(.protocolError(error))
                         } catch let error as FrameError {
@@ -122,6 +120,7 @@ struct WorkerProcess: Sendable {
                         var lines = StderrLines()
                         do {
                             for try await buffer in execution.standardError {
+                                try Task.checkCancellation()
                                 buffer.withUnsafeBytes { lines.append($0) }
                                 for line in lines.completed {
                                     await event(.stderr(line))
@@ -144,20 +143,10 @@ struct WorkerProcess: Sendable {
                         }
                         try? await execution.standardInputWriter.finish()
                     }
-                    group.addTask {
-                        for await _ in kill {
-                            do { try execution.send(signal: .kill) }
-                            catch { await execution.teardown(using: teardown) }
-                            break
-                        }
-                    }
                     await group.waitForAll()
                 }
-                if isolateProcessGroup {
-                    // The worker may close its pipes before it exits; keep its group ID until then.
-                    let processID = execution.processIdentifier.value
-                    await Task.detached { await waitForExit(processID) }.value
-                }
+                // Keep the PID available for a signal after EOF. Forced teardown has already signaled it.
+                await Task.detached { await waitForExit(processID, processGroup: processGroup) }.value
             }
             let code: Int
             switch result.terminationStatus {
@@ -168,12 +157,12 @@ struct WorkerProcess: Sendable {
         } catch {
             exit = .failure(error)
         }
-        if isolateProcessGroup { processGroup.finishLaunch() }
+        processGroup.finishLaunch()
         await event(.exited(exit))
     }
 
-    private static func waitForExit(_ processID: pid_t) async {
-        while true {
+    private static func waitForExit(_ processID: pid_t, processGroup: WorkerProcessGroup) async {
+        while !processGroup.isForceRequested {
             var info = siginfo_t()
             // Subprocess still owns reaping the child.
             let result = waitid(P_PID, id_t(processID), &info, WEXITED | WNOHANG | WNOWAIT)

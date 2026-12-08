@@ -77,6 +77,9 @@ struct Run: AsyncParsableCommand {
         if model.isChronos3 {
             throw RunError("\(escapeControls(name)) is a Chronos-3 model; use `otensix forecast`")
         }
+        if EmbeddingExport.hasMetadata(in: model.directory) {
+            throw RunError("\(escapeControls(name)) is an embedding model; use `otensix embed`")
+        }
 
         let image = try images.first.map { try RunImage($0, exportDirectory: model.directory) }
         let interactive = prompt == nil && isatty(STDIN_FILENO) == 1

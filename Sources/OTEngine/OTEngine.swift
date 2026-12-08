@@ -18,16 +18,29 @@ public protocol Engine: Sendable {
     /// Runs an independent Chronos-3 forecast on the loaded export. Canceling the task cancels the
     /// in-flight request in the engine; later engine calls wait for cancellation cleanup to finish.
     func forecast(_ params: ForecastParams) async throws -> ForecastResult
+    /// Canceling the task sends cancel and waits for the worker's terminal reply.
+    func embed(_ params: EmbeddingParams) async throws -> EmbeddingResult
     func unload() async throws
     /// Stops the engine and waits for it to release the device.
     func shutdown() async
-    /// Stops the engine immediately when possible and waits for it to release the device.
-    func forceShutdown() async
+    /// Stops the engine immediately when possible. Returns whether device release was confirmed.
+    func forceShutdown() async -> Bool
+}
+
+package protocol WorkerLoadIdentity: Engine {
+    /// The model whose load was dispatched to the current worker and may still be held.
+    var dispatchedModel: ModelRef? { get async }
 }
 
 extension Engine {
     public func setNoticeHandler(_ handler: (@Sendable (EngineNotice) async -> Void)?) async { }
-    public func forceShutdown() async { await shutdown() }
+    public func forceShutdown() async -> Bool {
+        await shutdown()
+        return true
+    }
+    public func embed(_ params: EmbeddingParams) async throws -> EmbeddingResult {
+        throw EmbeddingError("Embeddings require the worker engine.", param: "model")
+    }
 }
 
 public enum EngineNotice: Sendable {
@@ -77,10 +90,11 @@ public struct LoadOptions: Sendable, Equatable {
     public let kernels: Bool
     public let requiresImage: Bool
     public let requiresForecast: Bool
+    public let requiresEmbedding: Bool
 
     public init(
         maxSeq: Int, trace: Bool = false, traceMB: Int = 0, deviceID: Int = 0, kernels: Bool = false,
-        requiresImage: Bool = false, requiresForecast: Bool = false
+        requiresImage: Bool = false, requiresForecast: Bool = false, requiresEmbedding: Bool = false
     ) {
         self.maxSeq = maxSeq
         self.trace = trace
@@ -89,6 +103,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.kernels = kernels
         self.requiresImage = requiresImage
         self.requiresForecast = requiresForecast
+        self.requiresEmbedding = requiresEmbedding
     }
 }
 
@@ -162,12 +177,17 @@ public struct LoadInfo: Sendable, Equatable {
     public let device: DeviceInfo
     /// Identifies the worker that loaded the model within its engine, when applicable.
     public let workerProcess: UInt64?
+    public package(set) var embedding: EmbeddingMetadata?
 
-    public init(family: String, maxSeq: Int, seconds: Double, device: DeviceInfo, workerProcess: UInt64? = nil) {
+    public init(
+        family: String, maxSeq: Int, seconds: Double, device: DeviceInfo, workerProcess: UInt64? = nil,
+        embedding: EmbeddingMetadata? = nil
+    ) {
         self.family = family
         self.maxSeq = maxSeq
         self.seconds = seconds
         self.device = device
         self.workerProcess = workerProcess
+        self.embedding = embedding
     }
 }

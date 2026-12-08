@@ -22,6 +22,7 @@ final class RunInterrupts: @unchecked Sendable {
     private var interrupted = false
     private var stoppingAfterInterrupt = false
     private var cancellation: Task<Void, Never>?
+    private var cancelTask: (@Sendable () -> Void)?
 
     init(
         engine: any Engine, exitAfterGeneration: Bool,
@@ -45,7 +46,8 @@ final class RunInterrupts: @unchecked Sendable {
     var isTerminating: Bool { exiting.load(ordering: .relaxed) }
 
     func park() async -> Never {
-        await withUnsafeContinuation { (_: UnsafeContinuation<Never, Never>) in }
+        await withUnsafeContinuation { (_: UnsafeContinuation<Void, Never>) in }
+        fatalError("The interrupt wait was resumed.")
     }
 
     func begin(_ ids: [UInt32], _ params: GenerateParams) -> AsyncThrowingStream<TokenEvent, any Error>? {
@@ -59,11 +61,18 @@ final class RunInterrupts: @unchecked Sendable {
     }
 
     func beginForecast(_ params: ForecastParams) -> Task<ForecastResult, any Error>? {
+        beginTask { try await $0.forecast(params) }
+    }
+
+    func beginTask<Value: Sendable>(
+        _ operation: @escaping @Sendable (any Engine) async throws -> Value
+    ) -> Task<Value, any Error>? {
         lock.withLock {
             guard !isTerminating else { return nil }
-            let task = Task { [engine] in try await engine.forecast(params) }
+            let task = Task { [engine] in try await operation(engine) }
             active = true
             interrupted = false
+            cancelTask = { task.cancel() }
             return task
         }
     }
@@ -71,6 +80,7 @@ final class RunInterrupts: @unchecked Sendable {
     func end() async -> Bool {
         let (wasInterrupted, pending) = lock.withLock {
             active = false
+            cancelTask = nil
             if exitAfterGeneration && interrupted { stoppingAfterInterrupt = true }
             let pending = cancellation
             cancellation = nil
@@ -87,7 +97,11 @@ final class RunInterrupts: @unchecked Sendable {
             if active {
                 if interrupted { return .kill }
                 interrupted = true
-                cancellation = Task { [cancelGeneration] in await cancelGeneration() }
+                if let cancelTask {
+                    cancelTask()
+                } else {
+                    cancellation = Task { [cancelGeneration] in await cancelGeneration() }
+                }
                 return .none
             }
             exiting.store(true, ordering: .relaxed)

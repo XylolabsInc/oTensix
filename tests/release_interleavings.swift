@@ -7,7 +7,7 @@ import Synchronization
 private enum PlannedError: Error { case load, stopped, generation }
 private enum Scenario: Sendable {
     case deferred, failedLoad, expiryExit, unloadSuccess, replay, interruptedReload
-    case staleWorker, failedExplicitUnload
+    case staleWorker, failedExplicitUnload, unconfirmedExit, switchUnconfirmedExit
 }
 
 private actor Barriers {
@@ -112,6 +112,12 @@ private actor ControlledEngine: Engine {
             return
         }
         continuation.yield(.token(0))
+        if scenario == .unconfirmedExit, index == 1 {
+            await barriers.signal("broken-generation")
+            await barriers.wait("fail-generation")
+            continuation.finish(throwing: PlannedError.generation)
+            return
+        }
         if scenario == .replay, index == 1 {
             await barriers.signal("worker-error")
             await handler?(.released("released after error"))
@@ -134,7 +140,16 @@ private actor ControlledEngine: Engine {
 
     func unload() async throws {
         unloads += 1
-        if index == 1, scenario == .staleWorker {
+        if index == 1, scenario == .unconfirmedExit {
+            throw PlannedError.stopped
+        } else if index == 1, scenario == .switchUnconfirmedExit {
+            if unloads == 1 {
+                await handler?(.released("release during model switch"))
+                await barriers.signal("switch-release-deferred")
+                await barriers.wait("fail-switch-unload")
+            }
+            throw PlannedError.stopped
+        } else if index == 1, scenario == .staleWorker {
             await handler?(.released("expiry release", workerProcess: 1))
             await barriers.signal("expiry-release-deferred")
             throw PlannedError.stopped
@@ -166,9 +181,17 @@ private actor ControlledEngine: Engine {
     func shutdown() async {
         if index == 1 {
             await barriers.signal("first-closing")
-            if scenario == .failedLoad { await barriers.wait("allow-close") }
+            if scenario == .failedLoad || scenario == .unconfirmedExit || scenario == .switchUnconfirmedExit {
+                await barriers.wait("allow-close")
+            }
             await barriers.signal("first-closed")
         }
+    }
+
+    func forceShutdown() async -> Bool {
+        if index == 1, scenario == .unconfirmedExit || scenario == .switchUnconfirmedExit { return false }
+        await shutdown()
+        return true
     }
 }
 
@@ -178,8 +201,10 @@ private func require(_ condition: @autoclosure () -> Bool, _ message: String) {
     guard condition() else { fatalError(message) }
 }
 
-private func submit(_ scheduler: Scheduler, keepAlive: KeepAlive = .seconds(-1)) async -> (Int, String?, Int) {
-    let request = SchedulerRequest(model: model, ids: [0], params: GenerateParams(maxNew: 1),
+private func submit(
+    _ scheduler: Scheduler, keepAlive: KeepAlive = .seconds(-1), for target: SchedulerModel = model
+) async -> (Int, String?, Int) {
+    let request = SchedulerRequest(model: target, ids: [0], params: GenerateParams(maxNew: 1),
                                    numCtx: 128, keepAlive: keepAlive)
     let stream = await scheduler.submit(request)
     var tokens = 0
@@ -354,6 +379,80 @@ private func checkFailedExplicitUnload() async throws {
     await scheduler.shutdown()
 }
 
+private func checkUnconfirmedExit() async throws {
+    let (scheduler, factory, barriers) = try setup(.unconfirmedExit)
+    let active = Task { await submit(scheduler) }
+    await barriers.wait("broken-generation")
+    let request = SchedulerRequest(model: model, ids: [0], params: GenerateParams(maxNew: 1), numCtx: 128)
+    let queued = await scheduler.submit(request)
+    var iterator = queued.makeAsyncIterator()
+    let position = try await iterator.next()
+    require(position == .queued(position: 1), "second request did not enter the FIFO")
+    await barriers.signal("fail-generation")
+    let unavailable = SchedulerError.workerExitUnconfirmed(0)
+    do {
+        _ = try await iterator.next()
+        fatalError("queued request returned before worker exit without an error")
+    } catch let error as SchedulerError {
+        require(error == unavailable, "queued request failed with the wrong error")
+    }
+    let failure = await active.value
+    require(failure.1 != nil, "broken generation did not finish")
+    let blocked = await submit(scheduler)
+    require(blocked.1 == unavailable.description && factory.count.withLock { $0 } == 1,
+            "chip reused before forced exit was confirmed")
+    try await scheduler.unload("unrelated")
+    do {
+        try await scheduler.unload(model.reference.name)
+        fatalError("unload succeeded before the worker holding the model exited")
+    } catch let error as SchedulerError {
+        require(error == unavailable, "unload failed with the wrong error")
+    }
+
+    await barriers.signal("allow-close")
+    await barriers.wait("first-closed")
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: .seconds(12))
+    while true {
+        let result = await submit(scheduler)
+        if result.1 == nil {
+            require(result.0 == 1 && factory.count.withLock { $0 } == 2, "chip did not start a new worker")
+            break
+        }
+        guard clock.now < deadline else { fatalError("chip remained unavailable after worker exit") }
+        try await clock.sleep(for: .milliseconds(10))
+    }
+    await scheduler.shutdown()
+}
+
+private func checkUnconfirmedExitDuringSwitch() async throws {
+    let (scheduler, factory, barriers) = try setup(.switchUnconfirmedExit)
+    let initial = await submit(scheduler)
+    require(initial.1 == nil, "model switch setup failed")
+    let next = SchedulerModel(ModelRef(exportDir: "/other", name: "other"), sizeBytes: 0)
+    let switching = Task { await submit(scheduler, for: next) }
+    await barriers.wait("switch-release-deferred")
+    let deleting = Task {
+        await barriers.signal("switch-delete-started")
+        try await scheduler.unload(next.reference.name)
+    }
+    await barriers.wait("switch-delete-started")
+    await barriers.signal("fail-switch-unload")
+    let failed = await switching.value
+    require(failed.1 != nil && failed.0 == 0 && factory.count.withLock { $0 } == 1,
+            "the next load was sent before the previous worker exited")
+    try await deleting.value
+    try await scheduler.unload(next.reference.name)
+    do {
+        try await scheduler.unload(model.reference.name)
+        fatalError("unload succeeded before the previous worker exited")
+    } catch let error as SchedulerError {
+        require(error == .workerExitUnconfirmed(0), "unload of the previous model failed with the wrong error")
+    }
+    await barriers.signal("allow-close")
+    await scheduler.shutdown()
+}
+
 @main
 private enum ReleaseInterleavings {
     static func main() async throws {
@@ -370,6 +469,8 @@ private enum ReleaseInterleavings {
         try await checkInterruptedReloadLimit()
         try await checkStaleWorkerNotices()
         try await checkFailedExplicitUnload()
+        try await checkUnconfirmedExit()
+        try await checkUnconfirmedExitDuringSwitch()
         print("Release interleaving checks passed.")
     }
 }

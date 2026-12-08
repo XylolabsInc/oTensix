@@ -50,7 +50,7 @@ struct APIError: LocalizedError {
 
     init(_ error: any Error, logger: Logger) {
         switch error {
-        case SchedulerError.shuttingDown, SchedulerError.cancelledByShutdown:
+        case SchedulerError.shuttingDown, SchedulerError.cancelledByShutdown, SchedulerError.workerExitUnconfirmed:
             self.init(status: .serviceUnavailable, message: String(describing: error))
             return
         case SchedulerError.tooManyReleases:
@@ -76,6 +76,8 @@ struct APIError: LocalizedError {
             self = .badRequest(error.localizedDescription, param: "images")
         case let error as ForecastFeatureUnavailable:
             self = .badRequest(error.localizedDescription, param: "model")
+        case let error as EmbeddingError:
+            self = .badRequest(error.message, param: error.param)
         case ModelLookupError.notFound(let message):
             self.init(status: .notFound, message: message, param: "model", code: "model_not_found")
         case ModelLookupError.invalid(let message):
@@ -121,9 +123,12 @@ func encodeJSON(_ value: some Encodable) throws -> Data {
 }
 
 func jsonResponse(_ value: some Encodable, status: HTTPResponse.Status = .ok) throws -> Response {
-    let bytes = try encodeJSON(value)
-    return Response(status: status, headers: [.contentType: "application/json"],
-                    body: .init(byteBuffer: ByteBuffer(bytes: bytes)))
+    try jsonResponse(bytes: encodeJSON(value), status: status)
+}
+
+func jsonResponse(bytes: Data, status: HTTPResponse.Status = .ok) -> Response {
+    Response(status: status, headers: [.contentType: "application/json"],
+             body: .init(byteBuffer: ByteBuffer(bytes: bytes)))
 }
 
 let jsonRequestLimit = 1024 * 1024

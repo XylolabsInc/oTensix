@@ -21,6 +21,7 @@ actor Chip {
         let traceMB: Int
         let kernels: Bool
         let isForecast: Bool
+        var embedding: (metadata: EmbeddingMetadata, installID: String)?
         var expiresAt: Date?
         var deadline: ContinuousClock.Instant?
     }
@@ -33,16 +34,21 @@ actor Chip {
         var position: Int?
     }
 
-    private struct PendingForecast {
+    private struct PendingResult<Request: Sendable, Value: Sendable> {
         let id: UUID
-        let request: PreparedForecast
-        let continuation: AsyncThrowingStream<ForecastResult, any Error>.Continuation
+        let request: Request
+        let continuation: AsyncThrowingStream<Value, any Error>.Continuation
         let cancellation: CancellationFlag
     }
+
+    private typealias PendingForecast = PendingResult<PreparedForecast, ForecastResult>
+    private typealias PendingEmbedding = PendingResult<PreparedEmbedding, SchedulerEmbeddingResult>
+    private typealias EmbeddingPreparation = (model: ModelRef, contextLimit: Int, reloads: Int, loadDuration: Duration)
 
     private enum Work {
         case request(Pending)
         case forecast(PendingForecast)
+        case embed(PendingEmbedding)
         case unload(String, CheckedContinuation<Void, any Error>)
     }
 
@@ -53,6 +59,8 @@ actor Chip {
         var task: Task<Void, Never>?
         var generation: Task<Void, any Error>?
         var forecast: Task<ForecastResult, any Error>?
+        var embedding: Task<EmbeddingResult, any Error>?
+        var embeddingPreparation: Task<EmbeddingPreparation, any Error>?
     }
 
     private static let expiryBackoff: [Duration] = [.seconds(1), .seconds(5), .seconds(30), .seconds(60)]
@@ -65,6 +73,7 @@ actor Chip {
     private let logger = Logger(label: "scheduler")
     private var engine: (any Engine)?
     private var engineID: UUID?
+    private var dispatchedModel: ModelRef?
     private var workerProcess: UInt64?
     private var closingEngines: [UUID: (engine: any Engine, task: Task<Void, Never>)] = [:]
     private var resident: Resident?
@@ -75,6 +84,7 @@ actor Chip {
     private var unloading: ModelRef?
     private var failedLoad: (model: ModelRef, error: any Error)?
     private var closingBrokenResident = false
+    private var unconfirmedWorkerExit: (id: UUID, model: ModelRef?)?
     private var queue: [Work] = []
     private var active: Active?
     private var timer: Task<Void, Never>?
@@ -94,15 +104,16 @@ actor Chip {
     deinit { timer?.cancel() }
 
     func routingState() -> RoutingState {
-        RoutingState(
+        let broken = failedLoad != nil || closingBrokenResident || unconfirmedWorkerExit != nil
+        return RoutingState(
             model: resident?.model.reference,
             releasedModel: released?.reference,
             requestedModel: active?.model,
-            idle: active == nil && queue.isEmpty && failedLoad == nil && !closingBrokenResident,
-            broken: failedLoad != nil || closingBrokenResident,
+            idle: active == nil && queue.isEmpty && !broken,
+            broken: broken,
             queued: queue.reduce(0) { count, work in
                 switch work {
-                case .request, .forecast: return count + 1
+                case .request, .forecast, .embed: return count + 1
                 case .unload: return count
                 }
             }
@@ -117,10 +128,16 @@ actor Chip {
         return (model, loading, released?.snapshot)
     }
 
+    private var queueError: SchedulerError? {
+        if shutdownRequested.isCanceled { return .shuttingDown }
+        if unconfirmedWorkerExit != nil { return .workerExitUnconfirmed(id) }
+        return nil
+    }
+
     func enqueue(_ request: PreparedRequest) -> AsyncThrowingStream<SchedulerEvent, any Error> {
         let (stream, continuation) = AsyncThrowingStream<SchedulerEvent, any Error>.makeStream()
-        guard !shutdownRequested.isCanceled else {
-            continuation.finish(throwing: SchedulerError.shuttingDown)
+        if let queueError {
+            continuation.finish(throwing: queueError)
             return stream
         }
         let requestID = UUID()
@@ -141,9 +158,23 @@ actor Chip {
     }
 
     func enqueueForecast(_ request: PreparedForecast) -> AsyncThrowingStream<ForecastResult, any Error> {
-        let (stream, continuation) = AsyncThrowingStream<ForecastResult, any Error>.makeStream()
-        guard !shutdownRequested.isCanceled else {
-            continuation.finish(throwing: SchedulerError.shuttingDown)
+        enqueueResult(request, as: Work.forecast)
+    }
+
+    func enqueueEmbedding(_ request: PreparedEmbedding) -> AsyncThrowingStream<SchedulerEmbeddingResult, any Error> {
+        enqueueResult(request, as: Work.embed)
+    }
+
+    private func enqueueResult<Request: Sendable, Value: Sendable>(
+        _ request: Request, as work: (PendingResult<Request, Value>) -> Work
+    ) -> AsyncThrowingStream<Value, any Error> {
+        let (stream, continuation) = AsyncThrowingStream<Value, any Error>.makeStream()
+        if let queueError {
+            continuation.finish(throwing: queueError)
+            return stream
+        }
+        guard !Task.isCancelled else {
+            continuation.finish(throwing: CancellationError())
             return stream
         }
         let requestID = UUID()
@@ -155,20 +186,51 @@ actor Chip {
             }
         }
         cancelTimer()
-        queue.append(.forecast(PendingForecast(
-            id: requestID, request: request, continuation: continuation, cancellation: cancellation
-        )))
-        if active != nil { updatePositions() }
+        let entry = work(PendingResult(id: requestID, request: request, continuation: continuation,
+                                       cancellation: cancellation))
+        queue.append(entry)
+        if active != nil {
+            if case .embed = entry { logger.info("Embedding queued on chip \(id).") }
+            updatePositions()
+        }
         startNext()
         return stream
     }
 
     func unload(_ model: String) async throws {
-        guard !shutdownRequested.isCanceled else { throw SchedulerError.shuttingDown }
+        if let queueError {
+            if let error = unloadError(model, on: queueError) { throw error }
+            return
+        }
         try await withCheckedThrowingContinuation { continuation in
             cancelTimer()
             queue.append(.unload(model, continuation))
             startNext()
+        }
+    }
+
+    private func unloadError(_ model: String, on error: SchedulerError) -> SchedulerError? {
+        guard error == .workerExitUnconfirmed(id), let unconfirmedWorkerExit,
+              unconfirmedWorkerExit.model?.name != model else { return error }
+        if released?.reference.name == model { released = nil }
+        return nil
+    }
+
+    private func failQueuedWork(_ error: SchedulerError) {
+        let queued = queue
+        queue.removeAll()
+        for work in queued {
+            switch work {
+            case .request(let pending): pending.continuation.finish(throwing: error)
+            case .forecast(let pending): pending.continuation.finish(throwing: error)
+            case .embed(let pending): pending.continuation.finish(throwing: error)
+            case .unload(let model, let continuation):
+                if let error = unloadError(model, on: error) {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume()
+                }
+            }
         }
     }
 
@@ -177,33 +239,35 @@ actor Chip {
         released = nil
         loading = nil
         loadContinuation = nil
-        let queued = queue
-        queue.removeAll()
-        for work in queued {
-            let error = SchedulerError.shuttingDown
-            switch work {
-            case .request(let pending): pending.continuation.finish(throwing: error)
-            case .forecast(let pending): pending.continuation.finish(throwing: error)
-            case .unload(_, let continuation): continuation.resume(throwing: error)
-            }
-        }
+        failQueuedWork(.shuttingDown)
         let running = active?.task
-        active?.canceled = true
-        running?.cancel()
-        active?.generation?.cancel()
-        active?.forecast?.cancel()
+        cancelActiveWork()
         closeEngine()
         let closing = closingEngines.values.map(\.task)
         await running?.value
         for task in closing { await task.value }
     }
 
+    private func cancelActiveWork() {
+        active?.canceled = true
+        active?.task?.cancel()
+        active?.generation?.cancel()
+        active?.forecast?.cancel()
+        active?.embeddingPreparation?.cancel()
+        active?.embedding?.cancel()
+    }
+
     func forceShutdown() async {
+        cancelActiveWork()
         var engines = closingEngines.values.map(\.engine)
         if let engine { engines.append(engine) }
-        await withTaskGroup(of: Void.self) { group in
+        let confirmed = await withTaskGroup(of: Bool.self) { group in
             for engine in engines { group.addTask { await engine.forceShutdown() } }
+            var allExited = true
+            for await exited in group where !exited { allExited = false }
+            return allExited
         }
+        failQueuedWork(confirmed ? .shuttingDown : .workerExitUnconfirmed(id))
     }
 
     private func cancel(_ requestID: UUID) {
@@ -211,11 +275,15 @@ actor Chip {
             switch $0 {
             case .request(let pending): return pending.id == requestID
             case .forecast(let pending): return pending.id == requestID
+            case .embed(let pending): return pending.id == requestID
             case .unload: return false
             }
         }) {
             let removed = queue.remove(at: index)
             if case .forecast(let pending) = removed {
+                pending.continuation.finish(throwing: CancellationError())
+            }
+            if case .embed(let pending) = removed {
                 pending.continuation.finish(throwing: CancellationError())
             }
             updatePositions()
@@ -225,10 +293,12 @@ actor Chip {
         active?.canceled = true
         active?.generation?.cancel()
         active?.forecast?.cancel()
+        active?.embeddingPreparation?.cancel()
+        active?.embedding?.cancel()
     }
 
     private func startNext() {
-        guard active == nil, !shutdownRequested.isCanceled else { return }
+        guard active == nil, queueError == nil else { return }
         while !queue.isEmpty {
             cancelTimer()
             let work = queue.removeFirst()
@@ -242,6 +312,12 @@ actor Chip {
                     continue
                 }
                 active = Active(id: pending.id, model: pending.request.request.model.reference)
+            case .embed(let pending):
+                if pending.cancellation.isCanceled {
+                    pending.continuation.finish(throwing: CancellationError())
+                    continue
+                }
+                active = Active(id: pending.id, model: pending.request.request.model)
             case .unload:
                 active = Active(id: UUID())
             }
@@ -251,6 +327,8 @@ actor Chip {
                 active?.task = Task { await run(pending) }
             case .forecast(let pending):
                 active?.task = Task { await runForecast(pending) }
+            case .embed(let pending):
+                active?.task = Task { await runEmbedding(pending) }
             case .unload(let model, let continuation):
                 active?.task = Task { await runUnload(model, continuation) }
             }
@@ -270,7 +348,7 @@ actor Chip {
                     pending.continuation.yield(.queued(position: position))
                     queue[index] = .request(pending)
                 }
-            case .forecast:
+            case .forecast, .embed:
                 position += 1
             case .unload:
                 continue
@@ -430,6 +508,195 @@ actor Chip {
         return released?.reference == model
     }
 
+    private func runEmbedding(_ pending: PendingEmbedding) async {
+        defer {
+            active = nil
+            startNext()
+        }
+        let prepared = pending.request
+        let request = prepared.request
+        var resolvedModel: ModelRef?
+        var result: EmbeddingResult?
+        var failure: (any Error)?
+        var reloads = 0
+        var loadDuration = Duration.zero
+        do {
+            while true {
+                try checkEmbeddingCancellation(pending)
+                let preparation = Task { [reloads] in
+                    try await prepareEmbedding(pending, reloads: reloads)
+                }
+                active?.embeddingPreparation = preparation
+                let preparedLoad = try await preparation.value
+                active?.embeddingPreparation = nil
+                let model = preparedLoad.model
+                resolvedModel = model
+                reloads = preparedLoad.reloads
+                loadDuration += preparedLoad.loadDuration
+                try checkEmbeddingCancellation(pending)
+                guard let engine, let resident else {
+                    if released?.reference == model { continue }
+                    throw CancellationError()
+                }
+                let params = EmbeddingParams(
+                    inputs: request.inputs, truncate: request.truncate, dimensions: request.dimensions,
+                    maxTokens: min(preparedLoad.contextLimit, resident.maxSeq)
+                )
+                let work = Task { try await engine.embed(params) }
+                active?.embedding = work
+                do {
+                    result = try await work.value
+                    active?.embedding = nil
+                    break
+                } catch {
+                    active?.embedding = nil
+                    if error is EngineModelReleased {
+                        if retryAfterRelease(error, model: model) { continue }
+                    } else if !(error is CancellationError), !(error is EmbeddingError),
+                              !(error is EmbeddingReplyTooLarge) {
+                        await shutDownBrokenResident()
+                    }
+                    throw error
+                }
+            }
+        } catch {
+            active?.embeddingPreparation = nil
+            failure = error
+        }
+
+        if let resolvedModel, !shutdownRequested.isCanceled, resident?.model.reference == resolvedModel {
+            setLifetime(prepared.lifetime)
+            if case .seconds(0) = prepared.lifetime {
+                do { try await unloadResident(explicit: true) } catch {
+                    await shutDownBrokenResident()
+                    if failure == nil { failure = error }
+                }
+            }
+        }
+        if shutdownRequested.isCanceled {
+            pending.continuation.finish(throwing: SchedulerError.cancelledByShutdown)
+        } else if let failure {
+            pending.continuation.finish(throwing: failure)
+        } else if let result {
+            pending.continuation.yield(SchedulerEmbeddingResult(value: result, loadDuration: loadDuration))
+            pending.continuation.finish()
+        } else {
+            pending.continuation.finish(throwing: CancellationError())
+        }
+    }
+
+    private func checkEmbeddingCancellation(_ pending: PendingEmbedding) throws {
+        try Task.checkCancellation()
+        guard !shutdownRequested.isCanceled, active?.canceled == false, !pending.cancellation.isCanceled else {
+            throw CancellationError()
+        }
+    }
+
+    private func prepareEmbedding(_ pending: PendingEmbedding, reloads: Int) async throws -> EmbeddingPreparation {
+        var reloads = reloads
+        var loadDuration = Duration.zero
+        let prepared = pending.request
+        let source = prepared.request.source
+        while true {
+            try checkEmbeddingCancellation(pending)
+            if let failedLoad { throw failedLoad.error }
+            let (model, installID, export) = try await source.resolve()
+            try checkEmbeddingCancellation(pending)
+            let metadata = export.metadata
+            _ = try metadata.width(for: prepared.request.dimensions)
+            let contextLimit = min(prepared.request.contextLength, export.contextLimit)
+            let allocation = try EmbeddingLimits.allocation(for: contextLimit)
+            active?.model = model.reference
+            if let resident, resident.model.reference != model.reference || resident.embedding?.metadata != metadata
+                || resident.embedding?.installID != installID || resident.maxSeq < contextLimit {
+                try await unloadEmbeddingResident()
+            }
+            if resident != nil {
+                resident?.model = model
+                setLifetime(prepared.lifetime)
+                return (model.reference, contextLimit, reloads, loadDuration)
+            }
+
+            try checkEmbeddingCancellation(pending)
+            let previousRelease = released
+            try beginLoad(model.reference, continuation: nil, reloads: &reloads)
+            let started = clock.now
+            let engine = await engineForLoad(model.reference)
+            guard !shutdownRequested.isCanceled, active?.canceled == false, !pending.cancellation.isCanceled else {
+                endLoad()
+                if !shutdownRequested.isCanceled { released = previousRelease }
+                throw CancellationError()
+            }
+            let loadEngineID = engineID
+            let info: LoadInfo
+            let current: Bool
+            var loadCompleted = false
+            do {
+                do {
+                    defer { loadDuration += started.duration(to: clock.now) }
+                    info = try await load(
+                        model.reference, options: LoadOptions(maxSeq: allocation, deviceID: id, requiresEmbedding: true),
+                        on: engine
+                    )
+                    loadCompleted = true
+                }
+                try checkEmbeddingCancellation(pending)
+                current = try await source.isCurrent(model.reference, installID: installID)
+                try checkEmbeddingCancellation(pending)
+                guard !current || info.embedding == metadata else {
+                    throw EmbeddingError("The worker's embedding metadata does not match the export.", param: "model")
+                }
+            } catch {
+                let installChanged = if !loadCompleted, !(error is CancellationError),
+                                        (try? checkEmbeddingCancellation(pending)) != nil {
+                    (try? await source.isCurrent(model.reference, installID: installID)) == false
+                } else {
+                    false
+                }
+                endLoad()
+                if error is CancellationError || (try? checkEmbeddingCancellation(pending)) == nil {
+                    await shutDownBrokenResident()
+                    throw CancellationError()
+                }
+                if installChanged {
+                    await shutDownBrokenResident()
+                    try checkEmbeddingCancellation(pending)
+                    if let queueError { throw queueError }
+                    try countReload(model.reference, reloads: &reloads)
+                    continue
+                }
+                if retryInterruptedReload(error, previous: previousRelease, model: model.reference) { continue }
+                await cleanUpFailedLoad(model.reference, engine: engine, engineID: loadEngineID, loadError: error)
+                throw error
+            }
+            guard !shutdownRequested.isCanceled else { throw CancellationError() }
+            workerProcess = info.workerProcess
+            resident = Resident(model: model, maxSeq: info.maxSeq, trace: false, traceMB: 0, kernels: false,
+                                isForecast: false, embedding: current ? (metadata, installID) : nil)
+            endLoad()
+            applyDeferredNotice()
+            if !current {
+                try await unloadEmbeddingResident(explicit: true)
+                released = nil
+                try countReload(model.reference, reloads: &reloads)
+                continue
+            }
+            if resident != nil {
+                setLifetime(prepared.lifetime)
+                return (model.reference, contextLimit, reloads, loadDuration)
+            }
+        }
+    }
+
+    private func unloadEmbeddingResident(explicit: Bool = false) async throws {
+        do {
+            try await unloadResident(explicit: explicit)
+        } catch {
+            await shutDownBrokenResident()
+            throw error
+        }
+    }
+
     private func prepare(_ pending: Pending, reloads: inout Int) async throws {
         let prepared = pending.request
         let request = prepared.request
@@ -437,7 +704,7 @@ actor Chip {
         if let resident,
            resident.model.reference != request.model.reference || resident.maxSeq < prepared.maxSeq
             || resident.trace != request.trace || resident.traceMB != request.traceMB
-            || resident.kernels != request.kernels || resident.isForecast {
+            || resident.kernels != request.kernels || resident.isForecast || resident.embedding != nil {
             do {
                 try await unloadResident()
             } catch {
@@ -459,7 +726,7 @@ actor Chip {
             let previousRelease = released
             try beginLoad(request.model.reference, continuation: pending.continuation, reloads: &reloads)
             do {
-                info = try await engine.load(request.model.reference, options)
+                info = try await load(request.model.reference, options: options, on: engine)
                 guard info.maxSeq >= prepared.maxSeq else {
                     contextLimits.record(info.maxSeq, for: request.model.reference)
                     throw SchedulerError.insufficientMaxSeq(requested: prepared.maxSeq, actual: info.maxSeq)
@@ -513,7 +780,7 @@ actor Chip {
             let previousRelease = released
             try beginLoad(request.model.reference, continuation: nil, reloads: &reloads)
             do {
-                info = try await engine.load(request.model.reference, options)
+                info = try await load(request.model.reference, options: options, on: engine)
             } catch {
                 endLoad()
                 if retryInterruptedReload(error, previous: previousRelease, model: request.model.reference) { continue }
@@ -594,6 +861,11 @@ actor Chip {
             }
         } catch {
             guard !shutdownRequested.isCanceled else { return }
+            if Task.isCancelled {
+                await shutDownBrokenResident()
+                failedLoad = nil
+                return
+            }
             failedLoad = (model, error)
             // Keep the chip unavailable until shutdown confirms the old engine has stopped.
             finishFailedLoadAfterClose(loadEngineID)
@@ -630,8 +902,7 @@ actor Chip {
         defer {
             unloading = nil
             if unloaded {
-                // A released frame precedes the unload acknowledgement; a normal exit after
-                // that acknowledgement does not mean the resident was released.
+                // A released frame can precede the unload acknowledgment.
                 if !explicit, let release = deferredNotices.first(where: {
                     if case .released = $0 { return $0.workerProcess == workerProcess }
                     return false
@@ -657,14 +928,17 @@ actor Chip {
     private func shutDownBrokenResident() async {
         guard !shutdownRequested.isCanceled else { return }
         closingBrokenResident = true
-        await closeEngine()?.value
+        await closeEngine(force: true)?.value
         closingBrokenResident = false
     }
 
     @discardableResult
-    private func closeEngine() -> Task<Void, Never>? {
+    private func closeEngine(force: Bool = false) -> Task<Void, Never>? {
         guard let engine else { return nil }
+        // A release notice can clear the resident while its unload is still pending.
+        let dispatchedModel = self.dispatchedModel
         self.engine = nil
+        self.dispatchedModel = nil
         workerProcess = nil
         let closingID = engineID ?? UUID()
         engineID = nil
@@ -673,14 +947,39 @@ actor Chip {
         expiryRetry = nil
         // Keep the engine reachable for a forced shutdown until its process or device is gone.
         let task = Task { [weak self] in
-            await engine.shutdown()
+            if force {
+                guard await engine.forceShutdown() else {
+                    let heldModel = if let worker = engine as? any WorkerLoadIdentity {
+                        await worker.dispatchedModel
+                    } else {
+                        dispatchedModel
+                    }
+                    await self?.waitForUnconfirmedWorker(engine, closingID: closingID, model: heldModel)
+                    return
+                }
+            } else {
+                await engine.shutdown()
+            }
             await self?.didCloseEngine(closingID)
         }
         closingEngines[closingID] = (engine, task)
         return task
     }
 
-    private func didCloseEngine(_ closingID: UUID) { closingEngines.removeValue(forKey: closingID) }
+    private func waitForUnconfirmedWorker(_ engine: any Engine, closingID: UUID, model: ModelRef?) {
+        unconfirmedWorkerExit = (closingID, model)
+        failQueuedWork(.workerExitUnconfirmed(id))
+        let task = Task { [weak self] in
+            await engine.shutdown()
+            await self?.didCloseEngine(closingID)
+        }
+        closingEngines[closingID] = (engine, task)
+    }
+
+    private func didCloseEngine(_ closingID: UUID) {
+        closingEngines.removeValue(forKey: closingID)
+        if unconfirmedWorkerExit?.id == closingID { unconfirmedWorkerExit = nil }
+    }
 
     private func engineForLoad(_ model: ModelRef) async -> any Engine {
         if let engine { return engine }
@@ -694,15 +993,17 @@ actor Chip {
         return engine
     }
 
+    private func load(_ model: ModelRef, options: LoadOptions, on engine: any Engine) async throws -> LoadInfo {
+        dispatchedModel = model
+        return try await engine.load(model, options)
+    }
+
     private func beginLoad(
         _ model: ModelRef, continuation: AsyncThrowingStream<SchedulerEvent, any Error>.Continuation?, reloads: inout Int
     ) throws {
         let previous = released
         let reload = previous?.reference == model
-        if reload {
-            guard reloads < 2 else { throw SchedulerError.tooManyReleases(model.name) }
-            reloads += 1
-        }
+        if reload { try countReload(model, reloads: &reloads) }
         released = nil
         loading = LoadingSnapshot(model: model.name, chip: id, since: Date(), reload: reload, detail: nil)
         loadContinuation = continuation
@@ -710,6 +1011,11 @@ actor Chip {
             logger.info("Reloading \(model.name) on chip \(id) (released at \(previous.snapshot.releasedAt.ISO8601Format()): \(previous.snapshot.reason)).")
             continuation?.yield(.reloading)
         }
+    }
+
+    private func countReload(_ model: ModelRef, reloads: inout Int) throws {
+        guard reloads < 2 else { throw SchedulerError.tooManyReleases(model.name) }
+        reloads += 1
     }
 
     private func endLoad() {

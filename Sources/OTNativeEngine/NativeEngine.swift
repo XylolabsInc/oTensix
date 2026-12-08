@@ -74,6 +74,9 @@ public final class NativeEngine: Engine {
                         }
                         let start = DispatchTime.now()
                         let directory = URL(fileURLWithPath: model.exportDir, isDirectory: true)
+                        guard !options.requiresEmbedding, !EmbeddingExport.hasMetadata(in: directory) else {
+                            throw EmbeddingError("Embeddings require the worker engine.", param: "model")
+                        }
                         let config = try ExportConfiguration(at: directory.appendingPathComponent("config.json"))
                         guard !config.isQwen3VL else {
                             throw ExportError("Qwen3-VL requires the worker engine. Use --engine worker.")

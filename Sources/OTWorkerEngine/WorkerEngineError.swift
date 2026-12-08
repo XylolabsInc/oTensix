@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Xylolabs
 public enum WorkerEngineError: Error, Sendable, CustomStringConvertible {
-    case worker(kind: String, message: String)
+    case worker(kind: String, message: String, param: String?)
+    case replyTooLarge(String)
     case protocolViolation(String)
     case alreadyGenerating
     case helloTimedOut(Duration)
@@ -18,7 +19,8 @@ public enum WorkerEngineError: Error, Sendable, CustomStringConvertible {
 
     public var description: String {
         switch self {
-        case .worker(let kind, let message): "worker error (\(kind)): \(message)"
+        case .worker(let kind, let message, _): "worker error (\(kind)): \(message)"
+        case .replyTooLarge(let message): "worker error (internal): \(message)"
         case .protocolViolation(let message): "worker protocol error: \(message)"
         case .alreadyGenerating: "the worker is already generating"
         case .helloTimedOut(let timeout): "worker did not reply to hello within \(timeout)"

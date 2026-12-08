@@ -13,6 +13,7 @@ func withStoreLock<T>(in folder: URL, exclusive: Bool, _ body: () async throws -
     guard fd >= 0 else { throw fileError("open store lock", lock) }
     defer { _ = close(fd) }
 
+    // Sustained shared reads can delay a pull waiting for the exclusive lock.
     let mode = (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB
     while flock(fd, mode) == -1 {
         switch errno {

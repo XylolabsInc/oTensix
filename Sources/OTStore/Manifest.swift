@@ -62,12 +62,16 @@ public struct StoredModel: Sendable {
     }
 
     public var isChronos3: Bool {
+        exportModelType == "chronos3"
+    }
+
+    package var exportModelType: String? {
         let url = directory.appendingPathComponent("config.json")
         guard let data = try? Data(contentsOf: url),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return false
+            return nil
         }
-        return (object["model_type"] as? String) == "chronos3"
+        return object["model_type"] as? String
     }
 }
 

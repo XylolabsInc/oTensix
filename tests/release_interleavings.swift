@@ -8,6 +8,7 @@ private enum PlannedError: Error { case load, stopped, generation }
 private enum Scenario: Sendable {
     case deferred, failedLoad, expiryExit, unloadSuccess, replay, interruptedReload
     case staleWorker, failedExplicitUnload, unconfirmedExit, switchUnconfirmedExit
+    case unconfirmedAudioExit
 }
 
 private actor Barriers {
@@ -138,6 +139,16 @@ private actor ControlledEngine: Engine {
 
     func forecast(_ params: ForecastParams) async throws -> ForecastResult { throw PlannedError.generation }
 
+    func transcribe(_ params: TranscribeParams) async throws -> TranscriptResult {
+        if index == 1, scenario == .unconfirmedAudioExit {
+            await barriers.signal("audio-started")
+            await barriers.wait("audio-exit-deadline")
+            let exit = Task { await barriers.wait("allow-close") }
+            throw AudioWorkerExitUnconfirmed(exit: exit, description: "planned worker exit deadline")
+        }
+        return TranscriptResult(segments: ["stub"], audioSeconds: 1, seconds: 0)
+    }
+
     func unload() async throws {
         unloads += 1
         if index == 1, scenario == .unconfirmedExit {
@@ -181,7 +192,8 @@ private actor ControlledEngine: Engine {
     func shutdown() async {
         if index == 1 {
             await barriers.signal("first-closing")
-            if scenario == .failedLoad || scenario == .unconfirmedExit || scenario == .switchUnconfirmedExit {
+            if scenario == .failedLoad || scenario == .unconfirmedExit || scenario == .switchUnconfirmedExit
+                || scenario == .unconfirmedAudioExit {
                 await barriers.wait("allow-close")
             }
             await barriers.signal("first-closed")
@@ -453,6 +465,46 @@ private func checkUnconfirmedExitDuringSwitch() async throws {
     await scheduler.shutdown()
 }
 
+private func checkUnconfirmedAudioExit() async throws {
+    let (scheduler, factory, barriers) = try setup(.unconfirmedAudioExit)
+    let retainedUntil = Mutex<Task<Void, Never>?>(nil)
+    let audio = SchedulerAudioRequest(
+        model: model.reference, keepAlive: .seconds(-1),
+        resolve: { SchedulerAudioJob(model: model, installID: "first", operation: .transcribe(.init(audio: "/clip.wav"))) },
+        isCurrent: { _, _ in true },
+        retainFiles: { exit in retainedUntil.withLock { $0 = exit } }
+    )
+    let active = Task { try await scheduler.audio(audio) }
+    await barriers.wait("audio-started")
+    let queued = await scheduler.submit(SchedulerRequest(
+        model: model, ids: [0], params: GenerateParams(maxNew: 1), numCtx: 128
+    ))
+    var iterator = queued.makeAsyncIterator()
+    let position = try await iterator.next()
+    require(position == .queued(position: 1), "generation did not queue behind audio")
+    await barriers.signal("audio-exit-deadline")
+    let unavailable = SchedulerError.workerExitUnconfirmed(0)
+    do {
+        _ = try await active.value
+        fatalError("audio succeeded with a worker still using its files")
+    } catch let error as SchedulerError {
+        require(error == unavailable, "audio did not report that the chip is unavailable")
+    }
+    do {
+        _ = try await iterator.next()
+        fatalError("queued generation did not fail at the audio exit deadline")
+    } catch let error as SchedulerError {
+        require(error == unavailable, "queued generation failed with the wrong error")
+    }
+    guard let exit = retainedUntil.withLock({ $0 }) else { fatalError("audio files were not retained") }
+    let blocked = await submit(scheduler)
+    require(blocked.1 == unavailable.description && factory.count.withLock { $0 } == 1,
+            "another worker started before the audio worker exited")
+    await barriers.signal("allow-close")
+    await exit.value
+    await scheduler.shutdown()
+}
+
 @main
 private enum ReleaseInterleavings {
     static func main() async throws {
@@ -471,6 +523,7 @@ private enum ReleaseInterleavings {
         try await checkFailedExplicitUnload()
         try await checkUnconfirmedExit()
         try await checkUnconfirmedExitDuringSwitch()
+        try await checkUnconfirmedAudioExit()
         print("Release interleaving checks passed.")
     }
 }

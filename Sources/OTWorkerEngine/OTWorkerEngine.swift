@@ -51,6 +51,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     private var generation: WorkerGeneration?
     private var activeForecast: WorkerForecast?
     private var activeEmbedding: WorkerEmbedding?
+    private var activeAudio: WorkerAudio?
     private var cancellationTimer: Task<Void, Never>?
     private var operationInProgress = false
     private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
@@ -155,6 +156,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         if options.requiresImage { try hello.requireImage() }
         if options.requiresForecast { try hello.requireForecast() }
         if options.requiresEmbedding { try hello.requireEmbedding() }
+        if let feature = options.requiresAudio { try hello.requireAudio(feature) }
         let reply = try await request(WorkerRequest(
             type: .load, dir: model.exportDir, maxSeq: options.maxSeq, trace: options.trace,
             traceMB: options.traceMB, deviceID: options.deviceID, kernels: options.kernels
@@ -162,6 +164,9 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         guard case .loaded(let info) = reply else { throw unexpectedReply(reply.type) }
         if options.requiresEmbedding, info.embedding == nil {
             throw EmbeddingError("The worker did not load a supported text embedding model.", param: "model")
+        }
+        if let feature = options.requiresAudio, info.family != feature.modelType || info.embedding != nil {
+            throw WorkerEngineError.protocolViolation("the worker loaded \(info.family) for \(feature.rawValue)")
         }
         loadedOnSimulator = info.device.simulator
         return LoadInfo(family: info.family, maxSeq: info.maxSeq, seconds: info.seconds,
@@ -206,7 +211,8 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     }
 
     private func acquireTurn(forGeneration: Bool = false) async throws {
-        while operationInProgress || pending != nil || generation != nil || activeForecast != nil || activeEmbedding != nil {
+        while operationInProgress || pending != nil || generation != nil || activeForecast != nil
+                || activeEmbedding != nil || activeAudio != nil {
             try Task.checkCancellation()
             if let active = generation {
                 if active.consumer.isTerminated {
@@ -226,18 +232,18 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         resumeWaiters()
     }
 
-    private func waitForChange() async throws {
+    private func waitForChange(cancellable: Bool = true) async throws {
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                if Task.isCancelled {
+                if cancellable && Task.isCancelled {
                     continuation.resume(throwing: CancellationError())
                 } else {
                     waiters[id] = continuation
                 }
             }
         } onCancel: {
-            Task { await self.cancelWaiter(id) }
+            if cancellable { Task { await self.cancelWaiter(id) } }
         }
     }
 
@@ -421,8 +427,79 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         }
     }
 
+    public func transcribe(_ params: TranscribeParams) async throws -> TranscriptResult {
+        let reply = try await runAudio(
+            WorkerRequest(type: .transcribe, audio: params.audio, language: params.language),
+            expecting: .transcript, feature: .transcribe
+        )
+        guard case .transcript(_, let result) = reply else { throw unexpectedReply(reply.type) }
+        return result
+    }
+
+    public func speak(_ params: SpeakParams) async throws -> SpeechResult {
+        let reply = try await runAudio(
+            WorkerRequest(
+                type: .speak, text: params.text, out: params.out, speaker: params.speaker,
+                language: params.language, instruct: params.instruct, refAudio: params.refAudio,
+                refText: params.refText, xVectorOnly: params.xVectorOnly, seed: params.seed, greedy: params.greedy
+            ), expecting: .speechResult, feature: .speech
+        )
+        guard case .speechResult(_, let result) = reply else { throw unexpectedReply(reply.type) }
+        return result
+    }
+
+    private func runAudio(_ request: WorkerRequest, expecting expected: ReplyType, feature: AudioFeature)
+        async throws -> WorkerReply
+    {
+        try await acquireTurn()
+        defer { releaseTurn() }
+        try await refuseReleasedModel()
+        let hello = try await start()
+        try await refuseReleasedModel()
+        try Task.checkCancellation()
+        guard !closing, let outgoing else { throw terminalError ?? WorkerEngineError.closed }
+        try hello.requireAudio(feature)
+        let reportsStart = hello.features.contains("audio_start")
+        let number = Self.ids.add(1, ordering: .relaxed).newValue
+        var request = request
+        request.id = "r\(number)"
+        request.notifyStart = reportsStart ? true : nil
+        let frame = try FrameCodec.encode(request)
+        do {
+            let reply: WorkerReply = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    guard !Task.isCancelled else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    activeAudio = WorkerAudio(number: number, expected: expected, reportsStart: reportsStart,
+                                              continuation: continuation)
+                    outgoing.yield(frame)
+                }
+            } onCancel: {
+                Task { await self.cancelAudio(number: number) }
+            }
+            try Task.checkCancellation()
+            return reply
+        } catch {
+            // A protocol failure does not tell the caller when the worker stopped using its WAV files.
+            if let terminalError {
+                while case .waiting = exitingWorker { try? await waitForChange(cancellable: false) }
+                if case .timedOut = exitingWorker, let process {
+                    process.terminate(immediately: true)
+                    throw AudioWorkerExitUnconfirmed(exit: process.task, description: terminalError.description)
+                }
+            }
+            throw error
+        }
+    }
+
     /// Cancel active work or a submitted generation waiting to start.
     public func cancel() {
+        if let active = activeAudio {
+            cancelAudio(number: active.number)
+            return
+        }
         if let active = activeEmbedding {
             cancelEmbedding(number: active.number)
             return
@@ -558,16 +635,43 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         resumeWaiters()
     }
 
+    private func cancelAudio(number: UInt64) {
+        guard !closing, outgoing != nil, let active = activeAudio,
+              active.number == number, !active.cancelSent else { return }
+        activeAudio?.cancelSent = true
+        sendCancel(id: active.id)
+        watchCancellation()
+    }
+
+    private func finishAudio(_ result: Result<WorkerReply, any Error>) {
+        let active = activeAudio
+        activeAudio = nil
+        cancellationTimer?.cancel()
+        cancellationTimer = nil
+        active?.continuation.resume(with: result)
+        resumeWaiters()
+    }
+
+    private func receiveAudio(_ reply: WorkerReply, id: String) {
+        guard let active = activeAudio, active.id == id, active.expected == reply.type,
+              releasedRequestID == nil, !active.reportsStart || active.started else {
+            fail(.protocolViolation("unexpected \(reply.type.rawValue) or unknown audio id"))
+            return
+        }
+        finishAudio(active.cancelSent ? .failure(CancellationError()) : .success(reply))
+    }
+
     private func receive(_ frame: IncomingFrame, from workerProcess: UInt64) async {
         guard terminalError == nil else { return }
         switch frame {
         case .reply(.released(let reason)):
             guard (pending == nil || pending?.expected == .unloaded),
-                  generation?.receivedToken != true, activeEmbedding?.started != true, releasedRequestID == nil else {
+                  generation?.receivedToken != true, activeEmbedding?.started != true,
+                  activeAudio?.started != true, releasedRequestID == nil else {
                 fail(.protocolViolation("unexpected released reply"))
                 return
             }
-            releasedRequestID = generation?.id ?? activeForecast?.id ?? activeEmbedding?.id
+            releasedRequestID = generation?.id ?? activeForecast?.id ?? activeEmbedding?.id ?? activeAudio?.id
             loadedEmbedding = nil
             let notice = EngineNotice.released(reason, workerProcess: workerProcess)
             releaseNotice = notice
@@ -632,6 +736,17 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
             if case .caller(let continuation) = active.receiver {
                 continuation.resume(returning: result)
             }
+        case .reply(.audioStart(let id)):
+            guard let active = activeAudio, active.id == id, active.reportsStart, !active.started,
+                  releasedRequestID == nil else {
+                fail(.protocolViolation("unexpected audio_start or unknown audio id"))
+                return
+            }
+            activeAudio?.started = true
+        case .reply(.transcript(let id, let result)):
+            receiveAudio(.transcript(id: id, result), id: id)
+        case .reply(.speechResult(let id, let result)):
+            receiveAudio(.speechResult(id: id, result), id: id)
         case .reply(.embedStart(let id)):
             guard let active = activeEmbedding, active.id == id, !active.started, releasedRequestID == nil else {
                 fail(.protocolViolation("unexpected embed_start or unknown embedding id"))
@@ -675,6 +790,23 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
             } else if let active = activeEmbedding, active.id == id {
                 releasedRequestID = nil
                 finishEmbeddingError(error, release: requestError as? EngineModelReleased, cancelSent: active.cancelSent)
+            } else if let active = activeAudio, active.id == id {
+                releasedRequestID = nil
+                if active.cancelSent {
+                    finishAudio(.failure(CancellationError()))
+                } else if requestError is EngineModelReleased {
+                    finishAudio(.failure(requestError))
+                } else if case .worker(let kind, let message, _) = error {
+                    if kind == "cancel" {
+                        finishAudio(.failure(CancellationError()))
+                    } else if let kind = AudioRequestError.Kind(rawValue: kind) {
+                        finishAudio(.failure(AudioRequestError(kind: kind, message: message)))
+                    } else {
+                        finishAudio(.failure(error))
+                    }
+                } else {
+                    finishAudio(.failure(error))
+                }
             } else {
                 fail(.protocolViolation("error has an unknown request id"))
                 return
@@ -722,6 +854,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
             if let active = generation, !active.cancelSent { sendCancel(id: active.id) }
             if let active = activeForecast, !active.cancelSent { sendCancel(id: active.id) }
             if let active = activeEmbedding, !active.cancelSent { sendCancel(id: active.id) }
+            if let active = activeAudio, !active.cancelSent { sendCancel(id: active.id) }
             if let frame = try? FrameCodec.encode(WorkerRequest(type: .exit)) { outgoing?.yield(frame) }
             process?.closeInput()
             watchExit()
@@ -821,9 +954,11 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     private func processExited(_ result: Result<WorkerProcess.ExitStatus, any Error>, from workerProcess: UInt64) async {
         if case .success(let status) = result { logger.info("Worker exit status: \(status.description).") }
         let canReplayEmbedding = activeEmbedding.map { !$0.started && stdoutDrained } ?? true
+        let canReplayAudio = activeAudio.map { $0.reportsStart && !$0.started && stdoutDrained } ?? true
         // An active forecast has not returned a result yet; a completed one is removed immediately.
         let canReportRelease = !closing && (terminalError == nil
-            ? (pending == nil || pending?.expected == .unloaded) && generation?.receivedToken != true && canReplayEmbedding
+            ? (pending == nil || pending?.expected == .unloaded) && generation?.receivedToken != true
+                && canReplayEmbedding && canReplayAudio
             : failedWhileIdle)
         process = nil
         dispatchedModel = nil
@@ -868,7 +1003,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         guard terminalError == nil else { return }
         let requestError = reported ?? error
         failedWhileIdle = !closing && (pending == nil || pending?.expected == .unloaded)
-            && generation == nil && activeForecast == nil && activeEmbedding == nil
+            && generation == nil && activeForecast == nil && activeEmbedding == nil && activeAudio == nil
         if case .protocolViolation = error { logger.warning("\(error)") }
         terminalError = error
         process?.closeInput()
@@ -894,6 +1029,8 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         activeForecast = nil
         activeEmbedding?.continuation.resume(throwing: requestError)
         activeEmbedding = nil
+        activeAudio?.continuation.resume(throwing: requestError)
+        activeAudio = nil
         loadedEmbedding = nil
         releasedRequestID = nil
         resumeWaiters(throwing: requestError)

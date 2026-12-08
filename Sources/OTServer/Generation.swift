@@ -44,7 +44,12 @@ extension Server {
             result.totalDuration = nanoseconds(start.duration(to: clock.now))
             return result
         }
-        guard !model.isChronos3 else {
+        let modelType = model.exportModelType
+        if modelType == "whisper" || modelType == "qwen3_tts" {
+            let route = modelType == "whisper" ? "transcriptions" : "speech"
+            throw APIError.badRequest("Model '\(input.model)' requires POST /v1/audio/\(route).", param: "model")
+        }
+        guard modelType != "chronos3" else {
             throw APIError.badRequest(
                 "Model '\(input.model)' is a Chronos-3 model; use POST /api/forecast.",
                 param: "model"
@@ -80,7 +85,7 @@ extension Server {
             min(input.maxNew, input.maxSeq - ids.count)
         }
         try Task.checkCancellation()
-        let upload = try input.image.map { try ImageFiles(home: store.home).write($0, logger: logger) }
+        let upload = try input.image.map { try RequestFiles(home: store.home).write($0, as: .image, logger: logger) }
         defer { upload?.remove(logger: logger) }
         let reference = ModelRef(exportDir: model.directory.path, name: model.name)
         let scheduled = SchedulerRequest(

@@ -37,6 +37,7 @@ actor ServeFakeEngine: Engine {
 
     private func loadScript(_ model: ModelRef, _ options: LoadOptions) async throws -> LoadInfo {
         defer { loadTask = nil }
+        if let feature = options.requiresAudio { throw AudioFeatureUnavailable(feature) }
         let device = DeviceInfo(arch: "fake", grid: [], dramBanks: 0, l1Bytes: 0, simulator: false)
         if options.requiresForecast {
             try Task.checkCancellation()

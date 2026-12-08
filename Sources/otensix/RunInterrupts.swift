@@ -84,6 +84,7 @@ final class RunInterrupts: @unchecked Sendable {
             if exitAfterGeneration && interrupted { stoppingAfterInterrupt = true }
             let pending = cancellation
             cancellation = nil
+            cancelTask = nil
             return (interrupted, pending)
         }
         await pending?.value

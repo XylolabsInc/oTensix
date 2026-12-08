@@ -41,9 +41,9 @@ export TT_METAL_RUNTIME_ROOT="$TT_METAL_SRC"
 Set `OTENSIX_PYTHON` or `OTENSIX_WORKER_COMMAND` to override the configured worker Python or worker command.
 `OTENSIX_KEEP_ALIVE` defaults to 5 minutes and `OTENSIX_START_TIMEOUT` to 2 minutes.
 
-Worker protocol 1 also permits two optional worker-to-server frames: `{"type":"released","reason":"..."}`
-when idle or before a request's first token or result (followed by its `error` reply), never after a token; and
-`{"type":"status","detail":"..."}` between `load` and `loaded`.
+Worker protocol 1 allows `{"type":"released","reason":"..."}` when idle or before a request's first token
+or result (followed by its `error` reply). For audio requests with `notify_start: true`, `released` must
+precede `audio_start`. The worker can send `{"type":"status","detail":"..."}` between `load` and `loaded`.
 The worker remains available for another `load` after a release. Both values are single lines of at most 200 characters;
 control characters are removed. The server sends no reply to either frame.
 
@@ -54,6 +54,8 @@ source ~/tensix-runner/scripts/ttsim.sh bh    # ttsim only
 otensix pull qwen4:35b
 otensix run qwen4:35b "What is the capital of South Korea?" --max-new 32
 otensix forecast chronos-3:tiny --input holdout.csv --horizon 8
+otensix transcribe whisper:large-v3-turbo input.wav
+otensix speak qwen3-tts:0.6b-customvoice "Hello" --out output.wav
 otensix serve                                 # http://127.0.0.1:11435
 
 # Native engine (Qwen3 only, no Python):

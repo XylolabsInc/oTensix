@@ -51,6 +51,18 @@ struct Run: AsyncParsableCommand {
 
     func run() async throws {
         let store = ModelStore()
+        let model = try await installedRunModel(name, in: store)
+        switch model.exportModelType ?? "" {
+        case "whisper":
+            throw RunError("\(escapeControls(name)) is a Whisper model; use `otensix transcribe`")
+        case "qwen3_tts":
+            throw RunError("\(escapeControls(name)) is a Qwen3-TTS model; use `otensix speak`")
+        case "chronos3":
+            throw RunError("\(escapeControls(name)) is a Chronos-3 model; use `otensix forecast`")
+        default:
+            break
+        }
+
         let workerConfiguration: WorkerConfiguration?
         switch self.engine {
         case .worker:
@@ -65,18 +77,6 @@ struct Run: AsyncParsableCommand {
             workerConfiguration = nil
         }
 
-        let model: StoredModel
-        do {
-            model = try await store.model(name)
-        } catch ModelLookupError.notFound(let message) {
-            if message.hasPrefix("Unknown model alias '") {
-                throw RunError("no model or alias named \(escapeControls(name)); use hf.co/<org>/<repo>:<variant>")
-            }
-            throw RunError("pull it first: otensix pull \(escapeControls(name))")
-        }
-        if model.isChronos3 {
-            throw RunError("\(escapeControls(name)) is a Chronos-3 model; use `otensix forecast`")
-        }
         if EmbeddingExport.hasMetadata(in: model.directory) {
             throw RunError("\(escapeControls(name)) is an embedding model; use `otensix embed`")
         }
@@ -250,6 +250,17 @@ private struct RunImage {
     init(_ file: String, exportDirectory: URL) throws {
         path = URL(fileURLWithPath: (file as NSString).expandingTildeInPath).standardizedFileURL.path
         prompt = try ImagePrompt(exportDirectory: exportDirectory)
+    }
+}
+
+func installedRunModel(_ name: String, in store: ModelStore) async throws -> StoredModel {
+    do {
+        return try await store.model(name)
+    } catch ModelLookupError.notFound(let message) {
+        if message.hasPrefix("Unknown model alias '") {
+            throw RunError("no model or alias named \(escapeControls(name)); use hf.co/<org>/<repo>:<variant>")
+        }
+        throw RunError("pull it first: otensix pull \(escapeControls(name))")
     }
 }
 

@@ -23,7 +23,7 @@ public struct Server: Sendable {
     }
 
     public func run(on address: ServerAddress, shutdown: AsyncStream<Void>) async throws {
-        try ImageFiles(home: store.home).removeLeftovers()
+        try RequestFiles(home: store.home).removeLeftovers()
         let router = Router(context: ServerContext.self)
         router.add(middleware: JSONErrors(scheduler: scheduler))
         router.get("/api/version") { _, _ in try jsonResponse(["version": "0.1.0"]) }
@@ -44,6 +44,8 @@ public struct Server: Sendable {
         router.get("/v1/models/**") { request, _ in try await openAIModel(request) }
         router.post("/v1/completions") { request, context in try await generation(.completions, request, context) }
         router.post("/v1/chat/completions") { request, context in try await generation(.chatCompletions, request, context) }
+        router.post("/v1/audio/transcriptions") { request, context in try await transcription(request, context: context) }
+        router.post("/v1/audio/speech") { request, context in try await speech(request, context: context) }
 
         router.post("/v1/embeddings") { request, context in try await embed(request, context: context, openAI: true) }
 

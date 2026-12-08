@@ -20,6 +20,11 @@ public protocol Engine: Sendable {
     func forecast(_ params: ForecastParams) async throws -> ForecastResult
     /// Canceling the task sends cancel and waits for the worker's terminal reply.
     func embed(_ params: EmbeddingParams) async throws -> EmbeddingResult
+    /// Transcribes the WAV at an absolute path. The caller owns the file.
+    func transcribe(_ params: TranscribeParams) async throws -> TranscriptResult
+    /// Writes the synthesized WAV. The caller owns the output and any reference WAV.
+    /// Both audio operations wait until the engine is done using the files or the exit deadline passes.
+    func speak(_ params: SpeakParams) async throws -> SpeechResult
     func unload() async throws
     /// Stops the engine and waits for it to release the device.
     func shutdown() async
@@ -40,6 +45,12 @@ extension Engine {
     }
     public func embed(_ params: EmbeddingParams) async throws -> EmbeddingResult {
         throw EmbeddingError("Embeddings require the worker engine.", param: "model")
+    }
+    public func transcribe(_ params: TranscribeParams) async throws -> TranscriptResult {
+        throw AudioFeatureUnavailable(.transcribe)
+    }
+    public func speak(_ params: SpeakParams) async throws -> SpeechResult {
+        throw AudioFeatureUnavailable(.speech)
     }
 }
 
@@ -91,10 +102,12 @@ public struct LoadOptions: Sendable, Equatable {
     public let requiresImage: Bool
     public let requiresForecast: Bool
     public let requiresEmbedding: Bool
+    public let requiresAudio: AudioFeature?
 
     public init(
         maxSeq: Int, trace: Bool = false, traceMB: Int = 0, deviceID: Int = 0, kernels: Bool = false,
-        requiresImage: Bool = false, requiresForecast: Bool = false, requiresEmbedding: Bool = false
+        requiresImage: Bool = false, requiresForecast: Bool = false, requiresEmbedding: Bool = false,
+        requiresAudio: AudioFeature? = nil
     ) {
         self.maxSeq = maxSeq
         self.trace = trace
@@ -104,6 +117,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.requiresImage = requiresImage
         self.requiresForecast = requiresForecast
         self.requiresEmbedding = requiresEmbedding
+        self.requiresAudio = requiresAudio
     }
 }
 

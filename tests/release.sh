@@ -551,7 +551,8 @@ def check_controlled_interleavings(directory):
         objects.extend(map(str, parts))
     executable = directory / "release-interleavings"
     commands = [
-        ["swiftc", "-parse-as-library", "-I", str(modules),
+        ["swiftc", "-parse-as-library", "-package-name", "otensix", "-I", str(modules),
+         "-module-cache-path", str(directory / "swift-module-cache"),
          str(stub.parent / "release_interleavings.swift"), *objects, "-o", str(executable)],
         [str(executable)],
     ]

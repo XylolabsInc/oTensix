@@ -78,6 +78,8 @@ struct APIError: LocalizedError {
             self = .badRequest(error.localizedDescription, param: "model")
         case let error as EmbeddingError:
             self = .badRequest(error.message, param: error.param)
+        case let error as AudioFeatureUnavailable:
+            self = .badRequest(error.localizedDescription, param: "model")
         case ModelLookupError.notFound(let message):
             self.init(status: .notFound, message: message, param: "model", code: "model_not_found")
         case ModelLookupError.invalid(let message):

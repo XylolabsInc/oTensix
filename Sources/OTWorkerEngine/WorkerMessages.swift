@@ -37,10 +37,16 @@ public struct WorkerHello: Sendable, Equatable {
             throw EmbeddingError("The installed worker (\(tensixRunner)) does not support embeddings.", param: "model")
         }
     }
+
+    func requireAudio(_ feature: AudioFeature) throws {
+        guard features.contains(feature.rawValue) else {
+            throw AudioFeatureUnavailable(feature, installedVersion: tensixRunner)
+        }
+    }
 }
 
 enum RequestType: String, Codable, Sendable {
-    case hello, load, generate, forecast, cancel, encode, render, unload, exit
+    case hello, load, generate, forecast, transcribe, speak, cancel, encode, render, unload, exit
 }
 
 struct WorkerRequest: Codable, Sendable {
@@ -59,13 +65,26 @@ struct WorkerRequest: Codable, Sendable {
     var image: String?
     var series: [[Double?]]?
     var horizon: Int?
+    var audio: String?
+    var notifyStart: Bool?
     var text: String?
+    var out: String?
+    var speaker: String?
+    var language: String?
+    var instruct: String?
+    var refAudio: String?
+    var refText: String?
+    var xVectorOnly: Bool?
+    var seed: Int?
+    var greedy: Bool?
     var messages: [ChatMessage]?
     var think: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case type, proto, dir, maxSeq = "max_seq", trace, traceMB = "trace_mb", deviceID = "device_id", kernels
-        case id, tokens, maxNew = "max_new", stopIDs = "stop_ids", image, series, horizon, text, messages, think
+        case id, tokens, maxNew = "max_new", stopIDs = "stop_ids", image, series, horizon, audio, text, out
+        case notifyStart = "notify_start", speaker, language, instruct, refAudio = "ref_audio", refText = "ref_text"
+        case xVectorOnly = "x_vector_only", seed, greedy, messages, think
     }
 }
 
@@ -73,6 +92,7 @@ enum ReplyType: String, Decodable, Sendable {
     case hello, loaded, token, done, forecastResult = "forecast_result", error, encoded, rendered, unloaded
     case embedStart = "embed_start", embedResult = "embed_result"
     case released, status
+    case audioStart = "audio_start", transcript, speechResult = "speech_result"
 }
 
 enum WorkerReply: Decodable, Sendable {
@@ -83,6 +103,9 @@ enum WorkerReply: Decodable, Sendable {
     case forecastResult(id: String, ForecastResult)
     case embedStart(id: String)
     case embedResult(WorkerEmbeddingReply)
+    case audioStart(id: String)
+    case transcript(id: String, TranscriptResult)
+    case speechResult(id: String, SpeechResult)
     case error(id: String?, WorkerEngineError)
     case encoded([UInt32])
     case rendered(String)
@@ -99,6 +122,9 @@ enum WorkerReply: Decodable, Sendable {
         case .forecastResult: .forecastResult
         case .embedStart: .embedStart
         case .embedResult: .embedResult
+        case .audioStart: .audioStart
+        case .transcript: .transcript
+        case .speechResult: .speechResult
         case .error: .error
         case .encoded: .encoded
         case .rendered: .rendered
@@ -111,6 +137,7 @@ enum WorkerReply: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case type, proto, tensixRunner = "tensix_runner", ttnn, device, family, maxSeq = "max_seq", seconds
         case id, token = "t", kind, msg, param, ids, text, features, levels, quantiles, mean, reason, detail
+        case segments, audioSeconds = "audio_seconds", samples, sampleRate = "sample_rate"
     }
 
     init(from decoder: any Decoder) throws {
@@ -166,6 +193,28 @@ enum WorkerReply: Decodable, Sendable {
                 id: id,
                 ForecastResult(levels: levels, quantiles: quantiles, mean: mean, seconds: seconds)
             )
+        case .audioStart:
+            self = .audioStart(id: try fields.decode(String.self, forKey: .id))
+        case .transcript:
+            let segments = try fields.decode([String].self, forKey: .segments)
+            let audioSeconds = try fields.decode(Double.self, forKey: .audioSeconds)
+            let seconds = try fields.decode(Double.self, forKey: .seconds)
+            guard audioSeconds.isFinite, audioSeconds >= 0, seconds.isFinite, seconds >= 0 else {
+                throw WorkerEngineError.protocolViolation("transcript has invalid durations")
+            }
+            self = .transcript(id: try fields.decode(String.self, forKey: .id), TranscriptResult(
+                segments: segments, audioSeconds: audioSeconds, seconds: seconds
+            ))
+        case .speechResult:
+            let samples = try fields.decode(Int.self, forKey: .samples)
+            let sampleRate = try fields.decode(Int.self, forKey: .sampleRate)
+            let seconds = try fields.decode(Double.self, forKey: .seconds)
+            guard samples >= 0, sampleRate == 24_000, seconds.isFinite, seconds >= 0 else {
+                throw WorkerEngineError.protocolViolation("speech_result has invalid samples, sample_rate, or seconds")
+            }
+            self = .speechResult(id: try fields.decode(String.self, forKey: .id), SpeechResult(
+                samples: samples, sampleRate: sampleRate, seconds: seconds
+            ))
         case .error:
             let kind = try fields.decode(String.self, forKey: .kind)
             let id = try fields.decodeIfPresent(String.self, forKey: .id)

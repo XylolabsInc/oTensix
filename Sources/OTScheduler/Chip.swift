@@ -22,6 +22,7 @@ actor Chip {
         let kernels: Bool
         let isForecast: Bool
         var embedding: (metadata: EmbeddingMetadata, installID: String)?
+        var audioInstallID: String?
         var expiresAt: Date?
         var deadline: ContinuousClock.Instant?
     }
@@ -32,6 +33,13 @@ actor Chip {
         let continuation: AsyncThrowingStream<SchedulerEvent, any Error>.Continuation
         let cancellation: CancellationFlag
         var position: Int?
+    }
+
+    private struct PendingAudio {
+        let id: UUID
+        let request: PreparedAudio
+        let continuation: CheckedContinuation<SchedulerAudioResult, any Error>
+        let cancellation: CancellationFlag
     }
 
     private struct PendingResult<Request: Sendable, Value: Sendable> {
@@ -49,6 +57,7 @@ actor Chip {
         case request(Pending)
         case forecast(PendingForecast)
         case embed(PendingEmbedding)
+        case audio(PendingAudio)
         case unload(String, CheckedContinuation<Void, any Error>)
     }
 
@@ -61,6 +70,8 @@ actor Chip {
         var forecast: Task<ForecastResult, any Error>?
         var embedding: Task<EmbeddingResult, any Error>?
         var embeddingPreparation: Task<EmbeddingPreparation, any Error>?
+        var audio: Task<SchedulerAudioResult, any Error>?
+        var audioDispatched = false
     }
 
     private static let expiryBackoff: [Duration] = [.seconds(1), .seconds(5), .seconds(30), .seconds(60)]
@@ -91,6 +102,8 @@ actor Chip {
     private var timerID: UUID?
     private var expiryRetry: (index: Int, deadline: ContinuousClock.Instant)?
 
+    private enum EngineClose { case graceful, forced, exitUnconfirmed }
+
     init(
         id: Int, factory: @escaping Scheduler.EngineFactory, contextLimits: ModelContextLimits,
         shutdownRequested: CancellationFlag
@@ -113,7 +126,7 @@ actor Chip {
             broken: broken,
             queued: queue.reduce(0) { count, work in
                 switch work {
-                case .request, .forecast, .embed: return count + 1
+                case .request, .forecast, .embed, .audio: return count + 1
                 case .unload: return count
                 }
             }
@@ -163,6 +176,28 @@ actor Chip {
 
     func enqueueEmbedding(_ request: PreparedEmbedding) -> AsyncThrowingStream<SchedulerEmbeddingResult, any Error> {
         enqueueResult(request, as: Work.embed)
+    }
+
+    func enqueueAudio(
+        _ request: PreparedAudio, id: UUID, cancellation: CancellationFlag,
+        continuation: CheckedContinuation<SchedulerAudioResult, any Error>
+    ) {
+        if let queueError {
+            continuation.resume(throwing: queueError)
+            return
+        }
+        if cancellation.isCanceled {
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        cancelTimer()
+        queue.append(.audio(PendingAudio(id: id, request: request, continuation: continuation,
+                                         cancellation: cancellation)))
+        if active != nil {
+            logger.info("Audio queued on chip \(self.id).")
+            updatePositions()
+        }
+        startNext()
     }
 
     private func enqueueResult<Request: Sendable, Value: Sendable>(
@@ -224,6 +259,7 @@ actor Chip {
             case .request(let pending): pending.continuation.finish(throwing: error)
             case .forecast(let pending): pending.continuation.finish(throwing: error)
             case .embed(let pending): pending.continuation.finish(throwing: error)
+            case .audio(let pending): pending.continuation.resume(throwing: error)
             case .unload(let model, let continuation):
                 if let error = unloadError(model, on: error) {
                     continuation.resume(throwing: error)
@@ -255,6 +291,7 @@ actor Chip {
         active?.forecast?.cancel()
         active?.embeddingPreparation?.cancel()
         active?.embedding?.cancel()
+        active?.audio?.cancel()
     }
 
     func forceShutdown() async {
@@ -270,12 +307,13 @@ actor Chip {
         failQueuedWork(confirmed ? .shuttingDown : .workerExitUnconfirmed(id))
     }
 
-    private func cancel(_ requestID: UUID) {
+    func cancel(_ requestID: UUID) {
         if let index = queue.firstIndex(where: {
             switch $0 {
             case .request(let pending): return pending.id == requestID
             case .forecast(let pending): return pending.id == requestID
             case .embed(let pending): return pending.id == requestID
+            case .audio(let pending): return pending.id == requestID
             case .unload: return false
             }
         }) {
@@ -286,6 +324,9 @@ actor Chip {
             if case .embed(let pending) = removed {
                 pending.continuation.finish(throwing: CancellationError())
             }
+            if case .audio(let pending) = removed {
+                pending.continuation.resume(throwing: CancellationError())
+            }
             updatePositions()
             return
         }
@@ -295,6 +336,7 @@ actor Chip {
         active?.forecast?.cancel()
         active?.embeddingPreparation?.cancel()
         active?.embedding?.cancel()
+        active?.audio?.cancel()
     }
 
     private func startNext() {
@@ -318,6 +360,12 @@ actor Chip {
                     continue
                 }
                 active = Active(id: pending.id, model: pending.request.request.model)
+            case .audio(let pending):
+                if pending.cancellation.isCanceled {
+                    pending.continuation.resume(throwing: CancellationError())
+                    continue
+                }
+                active = Active(id: pending.id, model: pending.request.request.model)
             case .unload:
                 active = Active(id: UUID())
             }
@@ -329,6 +377,8 @@ actor Chip {
                 active?.task = Task { await runForecast(pending) }
             case .embed(let pending):
                 active?.task = Task { await runEmbedding(pending) }
+            case .audio(let pending):
+                active?.task = Task { await runAudio(pending) }
             case .unload(let model, let continuation):
                 active?.task = Task { await runUnload(model, continuation) }
             }
@@ -348,7 +398,7 @@ actor Chip {
                     pending.continuation.yield(.queued(position: position))
                     queue[index] = .request(pending)
                 }
-            case .forecast, .embed:
+            case .forecast, .embed, .audio:
                 position += 1
             case .unload:
                 continue
@@ -508,6 +558,157 @@ actor Chip {
         return released?.reference == model
     }
 
+    private func runAudio(_ pending: PendingAudio) async {
+        defer {
+            active = nil
+            startNext()
+        }
+        let work = Task { try await executeAudio(pending) }
+        active?.audio = work
+        var result = await work.result
+        active?.audio = nil
+        if case .failure(let error as AudioWorkerExitUnconfirmed) = result {
+            pending.request.request.retainFiles(error.exit)
+            closeEngine(.exitUnconfirmed)
+        } else if !shutdownRequested.isCanceled, active?.audioDispatched == true {
+            if case .failure(let error) = result, !(error is CancellationError),
+               !(error is AudioRequestError), !(error is AudioFeatureUnavailable) {
+                await shutDownBrokenResident()
+            } else if let resident, resident.model.reference == active?.model {
+                setLifetime(pending.request.lifetime)
+                if case .seconds(0) = pending.request.lifetime {
+                    do { try await unloadResident() } catch {
+                        delayExpiry()
+                        if case .success = result { result = .failure(error) }
+                    }
+                }
+            }
+        }
+        if shutdownRequested.isCanceled {
+            pending.continuation.resume(throwing: SchedulerError.cancelledByShutdown)
+        } else if pending.cancellation.isCanceled {
+            pending.continuation.resume(throwing: CancellationError())
+        } else if let queueError {
+            pending.continuation.resume(throwing: queueError)
+        } else {
+            pending.continuation.resume(with: result)
+        }
+    }
+
+    private func executeAudio(_ pending: PendingAudio) async throws -> SchedulerAudioResult {
+        var reloads = 0
+        while true {
+            let job = try await prepareAudio(pending, reloads: &reloads)
+            let model = job.model.reference
+            let current = try await pending.request.request.isCurrent(model, job.installID)
+            try checkAudioCancellation(pending)
+            if !current {
+                try await unloadIncompatibleResident()
+                try countReload(model, reloads: &reloads)
+                continue
+            }
+            guard let engine, resident != nil else {
+                if released?.reference == model { continue }
+                throw CancellationError()
+            }
+            active?.audioDispatched = true
+            do {
+                return try await job.operation.run(on: engine)
+            } catch {
+                if (try? checkAudioCancellation(pending)) != nil, retryAfterRelease(error, model: model) {
+                    active?.audioDispatched = false
+                    continue
+                }
+                throw error
+            }
+        }
+    }
+
+    private func checkAudioCancellation(_ pending: PendingAudio) throws {
+        if let queueError { throw queueError }
+        try Task.checkCancellation()
+        guard active?.canceled == false, !pending.cancellation.isCanceled else { throw CancellationError() }
+    }
+
+    private func prepareAudio(_ pending: PendingAudio, reloads: inout Int) async throws -> SchedulerAudioJob {
+        let request = pending.request.request
+        while true {
+            try checkAudioCancellation(pending)
+            if let failedLoad { throw failedLoad.error }
+            let job = try await request.resolve()
+            let model = job.model.reference
+            try checkAudioCancellation(pending)
+            active?.model = model
+            if let resident, resident.model.reference != model || resident.audioInstallID != job.installID {
+                try await unloadIncompatibleResident()
+            }
+            try checkAudioCancellation(pending)
+            if resident != nil {
+                resident?.model = job.model
+                setLifetime(pending.request.lifetime)
+                return job
+            }
+
+            let previousRelease = released
+            try beginLoad(model, continuation: nil, reloads: &reloads)
+            let engine = await engineForLoad(model)
+            do {
+                try checkAudioCancellation(pending)
+            } catch {
+                endLoad()
+                if !shutdownRequested.isCanceled { released = previousRelease }
+                throw error
+            }
+            let loadEngineID = engineID
+            let info: LoadInfo
+            let current: Bool
+            var loaded = false
+            do {
+                info = try await load(model, options: job.operation.feature.loadOptions(deviceID: id), on: engine)
+                loaded = true
+                try checkAudioCancellation(pending)
+                current = try await request.isCurrent(model, job.installID)
+                try checkAudioCancellation(pending)
+            } catch {
+                let installChanged = if !loaded, (try? checkAudioCancellation(pending)) != nil {
+                    (try? await request.isCurrent(model, job.installID)) == false
+                } else {
+                    false
+                }
+                endLoad()
+                if error is CancellationError || (try? checkAudioCancellation(pending)) == nil {
+                    await shutDownBrokenResident()
+                    try checkAudioCancellation(pending)
+                    throw error
+                }
+                if installChanged {
+                    await shutDownBrokenResident()
+                    try checkAudioCancellation(pending)
+                    try countReload(model, reloads: &reloads)
+                    continue
+                }
+                if retryInterruptedReload(error, previous: previousRelease, model: model) { continue }
+                await cleanUpFailedLoad(model, engine: engine, engineID: loadEngineID, loadError: error)
+                throw error
+            }
+            endLoad()
+            if !current {
+                await shutDownBrokenResident()
+                try checkAudioCancellation(pending)
+                try countReload(model, reloads: &reloads)
+                continue
+            }
+            workerProcess = info.workerProcess
+            resident = Resident(model: job.model, maxSeq: info.maxSeq, trace: false, traceMB: 0, kernels: false,
+                                isForecast: false, audioInstallID: job.installID)
+            applyDeferredNotice()
+            if resident != nil {
+                setLifetime(pending.request.lifetime)
+                return job
+            }
+        }
+    }
+
     private func runEmbedding(_ pending: PendingEmbedding) async {
         defer {
             active = nil
@@ -609,7 +810,7 @@ actor Chip {
             active?.model = model.reference
             if let resident, resident.model.reference != model.reference || resident.embedding?.metadata != metadata
                 || resident.embedding?.installID != installID || resident.maxSeq < contextLimit {
-                try await unloadEmbeddingResident()
+                try await unloadIncompatibleResident()
             }
             if resident != nil {
                 resident?.model = model
@@ -676,7 +877,7 @@ actor Chip {
             endLoad()
             applyDeferredNotice()
             if !current {
-                try await unloadEmbeddingResident(explicit: true)
+                try await unloadIncompatibleResident(explicit: true)
                 released = nil
                 try countReload(model.reference, reloads: &reloads)
                 continue
@@ -688,7 +889,7 @@ actor Chip {
         }
     }
 
-    private func unloadEmbeddingResident(explicit: Bool = false) async throws {
+    private func unloadIncompatibleResident(explicit: Bool = false) async throws {
         do {
             try await unloadResident(explicit: explicit)
         } catch {
@@ -704,7 +905,8 @@ actor Chip {
         if let resident,
            resident.model.reference != request.model.reference || resident.maxSeq < prepared.maxSeq
             || resident.trace != request.trace || resident.traceMB != request.traceMB
-            || resident.kernels != request.kernels || resident.isForecast || resident.embedding != nil {
+            || resident.kernels != request.kernels || resident.isForecast || resident.embedding != nil
+            || resident.audioInstallID != nil {
             do {
                 try await unloadResident()
             } catch {
@@ -928,12 +1130,12 @@ actor Chip {
     private func shutDownBrokenResident() async {
         guard !shutdownRequested.isCanceled else { return }
         closingBrokenResident = true
-        await closeEngine(force: true)?.value
+        await closeEngine(.forced)?.value
         closingBrokenResident = false
     }
 
     @discardableResult
-    private func closeEngine(force: Bool = false) -> Task<Void, Never>? {
+    private func closeEngine(_ mode: EngineClose = .graceful) -> Task<Void, Never>? {
         guard let engine else { return nil }
         // A release notice can clear the resident while its unload is still pending.
         let dispatchedModel = self.dispatchedModel
@@ -945,9 +1147,12 @@ actor Chip {
         deferredNotices.removeAll()
         resident = nil
         expiryRetry = nil
+        if mode == .exitUnconfirmed {
+            return waitForUnconfirmedWorker(engine, closingID: closingID, model: dispatchedModel)
+        }
         // Keep the engine reachable for a forced shutdown until its process or device is gone.
         let task = Task { [weak self] in
-            if force {
+            if mode == .forced {
                 guard await engine.forceShutdown() else {
                     let heldModel = if let worker = engine as? any WorkerLoadIdentity {
                         await worker.dispatchedModel
@@ -966,7 +1171,8 @@ actor Chip {
         return task
     }
 
-    private func waitForUnconfirmedWorker(_ engine: any Engine, closingID: UUID, model: ModelRef?) {
+    @discardableResult
+    private func waitForUnconfirmedWorker(_ engine: any Engine, closingID: UUID, model: ModelRef?) -> Task<Void, Never> {
         unconfirmedWorkerExit = (closingID, model)
         failQueuedWork(.workerExitUnconfirmed(id))
         let task = Task { [weak self] in
@@ -974,6 +1180,7 @@ actor Chip {
             await self?.didCloseEngine(closingID)
         }
         closingEngines[closingID] = (engine, task)
+        return task
     }
 
     private func didCloseEngine(_ closingID: UUID) {

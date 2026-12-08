@@ -94,5 +94,7 @@ worker configured with `OTENSIX_WORKER_COMMAND` or `worker_command` in `~/.otens
 | NVIDIA-Nemotron-3-Nano-30B-A3B | `nemotron3-nano:30b` | worker | Blackhole | layers, Blackhole |
 | NVIDIA-Nemotron-3.5-Lightning-30B-A3B | `nemotron3.5-lightning:30b` | worker | Blackhole | shares NVIDIA-Nemotron-3-Nano-30B-A3B's layers check |
 | Chronos-3 | `chronos-3:tiny`, `chronos-3:mini`, `chronos-3:small`, `chronos-3:base`, `chronos-3:large` | worker | Blackhole | layers, Blackhole |
+| Whisper | `whisper:large-v3`, `whisper:large-v3-turbo` | worker | Blackhole | |
+| Qwen3-TTS | `qwen3-tts:0.6b-customvoice`, `qwen3-tts:0.6b-base`, `qwen3-tts:1.7b-customvoice`, `qwen3-tts:1.7b-base`, `qwen3-tts:1.7b-voicedesign` | worker | Blackhole | |
 
 Aliases such as `qwen3:8b-bfp8` select BFP8 exports. [Alias list](Sources/OTStore/DefaultAliases.swift).

@@ -46,6 +46,7 @@ public final class NativeEngine: Engine {
     public init() {}
 
     public func load(_ model: ModelRef, _ options: LoadOptions) async throws -> LoadInfo {
+        if let feature = options.requiresAudio { throw AudioFeatureUnavailable(feature) }
         let cancelled = Atomic(false)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in

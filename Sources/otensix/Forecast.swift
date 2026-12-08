@@ -28,15 +28,7 @@ struct Forecast: AsyncParsableCommand {
     func run() async throws {
         let store = ModelStore()
         let workerConfiguration = try WorkerConfiguration.resolve(home: store.home)
-        let model: StoredModel
-        do {
-            model = try await store.model(name)
-        } catch ModelLookupError.notFound(let message) {
-            if message.hasPrefix("Unknown model alias '") {
-                throw RunError("no model or alias named \(escapeControls(name)); use hf.co/<org>/<repo>:<variant>")
-            }
-            throw RunError("pull it first: otensix pull \(escapeControls(name))")
-        }
+        let model = try await installedRunModel(name, in: store)
         guard model.isChronos3 else {
             throw RunError("\(escapeControls(name)) is not a Chronos-3 model")
         }

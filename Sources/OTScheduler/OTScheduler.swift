@@ -207,6 +207,34 @@ public actor Scheduler {
         return result
     }
 
+    package func audio(_ request: SchedulerAudioRequest) async throws -> SchedulerAudioResult {
+        guard !isShuttingDown else { throw SchedulerError.shuttingDown }
+        let prepared = PreparedAudio(request: request, lifetime: try request.keepAlive.parse())
+        await acquireRouting()
+        guard !isShuttingDown else {
+            releaseRouting()
+            throw SchedulerError.shuttingDown
+        }
+        guard let chip = await pickChip(for: request.model) else {
+            releaseRouting()
+            throw CancellationError()
+        }
+        let id = UUID()
+        let cancellation = CancellationFlag()
+        // Keep the caller's WAV files alive until queued work is removed or the worker stops using them.
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                Task {
+                    await chip.enqueueAudio(prepared, id: id, cancellation: cancellation, continuation: continuation)
+                    releaseRouting()
+                }
+            }
+        } onCancel: {
+            cancellation.cancel()
+            Task { await chip.cancel(id) }
+        }
+    }
+
     package func embed(_ request: SchedulerEmbeddingRequest) async throws -> SchedulerEmbeddingResult {
         guard !isShuttingDown else { throw SchedulerError.shuttingDown }
         let prepared = try PreparedEmbedding(request)

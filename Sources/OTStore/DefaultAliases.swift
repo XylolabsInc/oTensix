@@ -96,6 +96,13 @@ let defaultAliases: [String: ModelAlias] = {
         ("chronos-3:small", "chronos-3-small", "bfp4", "bfp8"),
         ("chronos-3:base", "chronos-3-base", "bfp4", "bfp8"),
         ("chronos-3:large", "chronos-3-large", "bfp4", "bfp8"),
+        ("whisper:large-v3", "whisper-large-v3", "bfp4", "bfp8"),
+        ("whisper:large-v3-turbo", "whisper-large-v3-turbo", "bfp4", "bfp8"),
+        ("qwen3-tts:0.6b-customvoice", "Qwen3-TTS-12Hz-0.6B-CustomVoice", "bfp4", "bfp8"),
+        ("qwen3-tts:0.6b-base", "Qwen3-TTS-12Hz-0.6B-Base", "bfp4", "bfp8"),
+        ("qwen3-tts:1.7b-customvoice", "Qwen3-TTS-12Hz-1.7B-CustomVoice", "bfp4", "bfp8"),
+        ("qwen3-tts:1.7b-base", "Qwen3-TTS-12Hz-1.7B-Base", "bfp4", "bfp8"),
+        ("qwen3-tts:1.7b-voicedesign", "Qwen3-TTS-12Hz-1.7B-VoiceDesign", "bfp4", "bfp8"),
     ]
     var aliases: [String: ModelAlias] = [:]
     for export in exports {

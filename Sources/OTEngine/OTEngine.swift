@@ -20,6 +20,8 @@ public protocol Engine: Sendable {
     func forecast(_ params: ForecastParams) async throws -> ForecastResult
     /// Canceling the task sends cancel and waits for the worker's terminal reply.
     func embed(_ params: EmbeddingParams) async throws -> EmbeddingResult
+    /// Canceling the task sends cancel and waits for the terminal reply. A committed result still succeeds.
+    func generateImage(_ params: ImageGenerationParams) async throws -> ImageGenerationResult
     /// Transcribes the WAV at an absolute path. The caller owns the file.
     func transcribe(_ params: TranscribeParams) async throws -> TranscriptResult
     /// Writes the synthesized WAV. The caller owns the output and any reference WAV.
@@ -35,6 +37,11 @@ public protocol Engine: Sendable {
 package protocol WorkerLoadIdentity: Engine {
     /// The model whose load was dispatched to the current worker and may still be held.
     var dispatchedModel: ModelRef? { get async }
+    var hasConfirmedExit: Bool { get async }
+}
+
+package struct EngineUnloadExitUnconfirmed: Error, Sendable {
+    package init() {}
 }
 
 extension Engine {
@@ -45,6 +52,9 @@ extension Engine {
     }
     public func embed(_ params: EmbeddingParams) async throws -> EmbeddingResult {
         throw EmbeddingError("Embeddings require the worker engine.", param: "model")
+    }
+    public func generateImage(_ params: ImageGenerationParams) async throws -> ImageGenerationResult {
+        throw ImageGenerationError.invalid("Image generation requires the worker engine.", param: "model")
     }
     public func transcribe(_ params: TranscribeParams) async throws -> TranscriptResult {
         throw AudioFeatureUnavailable(.transcribe)
@@ -103,11 +113,12 @@ public struct LoadOptions: Sendable, Equatable {
     public let requiresForecast: Bool
     public let requiresEmbedding: Bool
     public let requiresAudio: AudioFeature?
+    public let imageFamily: ImageModelFamily?
 
     public init(
         maxSeq: Int, trace: Bool = false, traceMB: Int = 0, deviceID: Int = 0, kernels: Bool = false,
         requiresImage: Bool = false, requiresForecast: Bool = false, requiresEmbedding: Bool = false,
-        requiresAudio: AudioFeature? = nil
+        requiresAudio: AudioFeature? = nil, imageFamily: ImageModelFamily? = nil
     ) {
         self.maxSeq = maxSeq
         self.trace = trace
@@ -118,6 +129,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.requiresForecast = requiresForecast
         self.requiresEmbedding = requiresEmbedding
         self.requiresAudio = requiresAudio
+        self.imageFamily = imageFamily
     }
 }
 

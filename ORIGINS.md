@@ -22,24 +22,27 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `.gitignore` | ours |  | 0 | 0 | ignore patterns |
 | `MODELS.md` | ours |  | 95 | 0 | the full list of models with short names, chips and checks |
 | `Package.resolved` | ours |  | 113 | 0 | dependency versions, written by SwiftPM |
-| `Package.swift` | ours |  | 36 | 1 | package manifest |
-| `README.md` | ours |  | 58 | 0 | documentation |
+| `Package.swift` | ours |  | 37 | 1 | package manifest |
+| `README.md` | ours |  | 61 | 0 | documentation |
 | `Sources/CTTNN/include/module.modulemap` | ours |  | 1 | 1 | module map of the C library's header |
 | `Sources/CTTNN/include/otensix_tt.h` | ours |  | 94 | 1 | the C library's API |
 | `Sources/CTTNN/runtime.c` | ours |  | 88 | 1 | loads `libotensix_tt` with `dlopen` |
+| `Sources/CZlib/module.modulemap` | ours |  | 1 | 1 | system zlib module |
+| `Sources/CZlib/shim.h` | ours |  | 1 | 1 | system zlib header import |
 | `Sources/OTEngine/Audio.swift` | ours |  | 35 | 1 | audio requests, results and errors |
-| `Sources/OTEngine/Embedding.swift` | ours |  | 91 | 1 | text embedding types and export validation |
+| `Sources/OTEngine/Embedding.swift` | ours |  | 98 | 1 | text embedding types and export validation |
 | `Sources/OTEngine/Forecast.swift` | ours |  | 13 | 1 | forecast request and result types of the Engine protocol |
 | `Sources/OTEngine/ForecastFeatureUnavailable.swift` | ours |  | 7 | 1 | error for a worker without the forecast feature |
 | `Sources/OTEngine/HostConfiguration.swift` | ours |  | 184 | 1 | config.json reading and writing and the host's worker-command rule |
 | `Sources/OTEngine/ImageFeatureUnavailable.swift` | ours |  | 7 | 1 | worker image feature error |
-| `Sources/OTEngine/JSONFields.swift` | ours |  | 42 | 1 | raw JSON field validation |
-| `Sources/OTEngine/OTEngine.swift` | ours |  | 88 | 1 |  |
+| `Sources/OTEngine/ImageGeneration.swift` | ours |  | 58 | 1 | image generation types and validation |
+| `Sources/OTEngine/JSONFields.swift` | ours |  | 58 | 1 | raw JSON field validation |
+| `Sources/OTEngine/OTEngine.swift` | ours |  | 96 | 1 |  |
 | `Sources/OTNativeEngine/Device.swift` | ours |  | 49 | 1 |  |
 | `Sources/OTNativeEngine/DeviceThread.swift` | ours |  | 21 | 1 |  |
 | `Sources/OTNativeEngine/Export.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/export.py` at `110f707`, Apache-2.0 | 62 | 1 |  |
-| `Sources/OTNativeEngine/ExportMetadata.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/export.py` at `110f707`, Apache-2.0 | 51 | 1 |  |
-| `Sources/OTNativeEngine/NativeEngine.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/generate.py` (the greedy loop) at `110f707`, Apache-2.0 | 99 | 1 |  |
+| `Sources/OTNativeEngine/ExportMetadata.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/export.py` at `110f707`, Apache-2.0 | 52 | 1 |  |
+| `Sources/OTNativeEngine/NativeEngine.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/generate.py` (the greedy loop) at `110f707`, Apache-2.0 | 103 | 1 |  |
 | `Sources/OTNativeEngine/NativeEngineError.swift` | ours |  | 11 | 1 |  |
 | `Sources/OTNativeEngine/Packing.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/weights.py`, `tensix_runner/models/qwen3.py` at `110f707`, Apache-2.0 | 34 | 1 |  |
 | `Sources/OTNativeEngine/PagedKV.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/kv.py` at `110f707`, Apache-2.0 | 21 | 1 |  |
@@ -64,19 +67,20 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/OTPrompt/StopConfiguration.swift` | ours |  | 22 | 1 | behaves as tensix-runner's stop-id rules |
 | `Sources/OTPrompt/ThinkSplitter.swift` | ours |  | 22 | 1 |  |
 | `Sources/OTScheduler/Audio.swift` | ours |  | 22 | 1 | audio scheduler requests and install identity |
-| `Sources/OTScheduler/Chip.swift` | ours |  | 553 | 1 |  |
+| `Sources/OTScheduler/Chip.swift` | ours |  | 624 | 1 |  |
 | `Sources/OTScheduler/Embedding.swift` | ours |  | 16 | 1 | embedding scheduling and context limits |
 | `Sources/OTScheduler/KeepAlive.swift` | ours |  | 40 | 1 |  |
-| `Sources/OTScheduler/OTScheduler.swift` | ours |  | 143 | 1 |  |
+| `Sources/OTScheduler/OTScheduler.swift` | ours |  | 165 | 1 |  |
 | `Sources/OTServer/Audio.swift` | ours |  | 192 | 1 | OpenAI-style audio routes |
 | `Sources/OTServer/Embedding.swift` | ours |  | 70 | 1 | Ollama and OpenAI text embeddings routes |
 | `Sources/OTServer/Forecast.swift` | ours |  | 141 | 1 | POST /api/forecast |
-| `Sources/OTServer/Generation.swift` | ours |  | 99 | 1 |  |
+| `Sources/OTServer/Generation.swift` | ours |  | 101 | 1 |  |
 | `Sources/OTServer/GenerationInput.swift` | ours |  | 42 | 1 |  |
-| `Sources/OTServer/HTTPResponse.swift` | ours |  | 78 | 1 |  |
+| `Sources/OTServer/HTTPResponse.swift` | ours |  | 80 | 1 |  |
+| `Sources/OTServer/ImageGeneration.swift` | ours |  | 70 | 1 | OpenAI image generation route |
 | `Sources/OTServer/ImageInput.swift` | ours |  | 29 | 1 | request image decoding |
 | `Sources/OTServer/Models.swift` | ours |  | 68 | 1 |  |
-| `Sources/OTServer/OTServer.swift` | ours |  | 49 | 1 |  |
+| `Sources/OTServer/OTServer.swift` | ours |  | 50 | 1 |  |
 | `Sources/OTServer/OllamaGeneration.swift` | ours |  | 25 | 1 |  |
 | `Sources/OTServer/OpenAIGeneration.swift` | ours |  | 58 | 1 |  |
 | `Sources/OTServer/Pull.swift` | ours |  | 17 | 1 |  |
@@ -90,38 +94,42 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `Sources/OTServer/TranscriptionForm.swift` | ours |  | 64 | 1 | multipart transcription request parsing |
 | `Sources/OTStore/BlobStore.swift` | ours |  | 80 | 1 |  |
 | `Sources/OTStore/DefaultAliases.swift` | ours |  | 109 | 1 |  |
-| `Sources/OTStore/ExportLayout.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/cli.py` (variant selection) at `eca497a` and `11b349c`, Apache-2.0 | 51 | 1 |  |
+| `Sources/OTStore/ExportLayout.swift` | adapted | Xylolabs' tensix-runner, `tensix_runner/cli.py` (variant selection) at `eca497a` and `11b349c`, Apache-2.0 | 72 | 1 |  |
 | `Sources/OTStore/HubClient.swift` | ours |  | 106 | 1 |  |
-| `Sources/OTStore/Manifest.swift` | ours |  | 28 | 1 |  |
+| `Sources/OTStore/Manifest.swift` | ours |  | 31 | 1 |  |
 | `Sources/OTStore/ModelDetails.swift` | ours |  | 54 | 1 |  |
 | `Sources/OTStore/ModelName.swift` | ours |  | 37 | 1 |  |
-| `Sources/OTStore/OTStore.swift` | ours |  | 186 | 1 |  |
-| `Sources/OTStore/StoreFiles.swift` | ours |  | 75 | 1 |  |
+| `Sources/OTStore/OTStore.swift` | ours |  | 212 | 1 |  |
+| `Sources/OTStore/StoreFiles.swift` | ours |  | 77 | 1 |  |
 | `Sources/OTStore/StoreTransaction.swift` | ours |  | 114 | 1 |  |
 | `Sources/OTWorkerEngine/CommandRunner.swift` | ours |  | 88 | 1 | child process runner with a time limit and an output tail |
-| `Sources/OTWorkerEngine/FrameCodec.swift` | ours |  | 77 | 1 |  |
-| `Sources/OTWorkerEngine/OTWorkerEngine.swift` | ours |  | 499 | 2 |  |
+| `Sources/OTWorkerEngine/FrameCodec.swift` | ours |  | 97 | 1 |  |
+| `Sources/OTWorkerEngine/ImagePNG.swift` | ours |  | 83 | 1 | PNG validation |
+| `Sources/OTWorkerEngine/OTWorkerEngine.swift` | ours |  | 627 | 2 |  |
 | `Sources/OTWorkerEngine/WorkerAudio.swift` | ours |  | 4 | 1 | audio request state in the worker engine |
 | `Sources/OTWorkerEngine/WorkerCheck.swift` | ours |  | 56 | 1 | the worker start-up check |
 | `Sources/OTWorkerEngine/WorkerConfiguration.swift` | ours |  | 79 | 1 | worker Python and worker command resolution |
-| `Sources/OTWorkerEngine/WorkerEmbedding.swift` | ours |  | 50 | 1 | worker embedding frames and FP32 validation |
-| `Sources/OTWorkerEngine/WorkerEngineError.swift` | ours |  | 22 | 1 |  |
+| `Sources/OTWorkerEngine/WorkerEmbedding.swift` | ours |  | 62 | 1 | worker embedding frames and FP32 validation |
+| `Sources/OTWorkerEngine/WorkerEngineError.swift` | ours |  | 26 | 1 |  |
 | `Sources/OTWorkerEngine/WorkerForecast.swift` | ours |  | 4 | 1 | forecast frames of the worker engine |
 | `Sources/OTWorkerEngine/WorkerGeneration.swift` | ours |  | 10 | 1 |  |
-| `Sources/OTWorkerEngine/WorkerMessages.swift` | ours |  | 119 | 1 |  |
-| `Sources/OTWorkerEngine/WorkerProcess.swift` | ours |  | 71 | 1 |  |
+| `Sources/OTWorkerEngine/WorkerImage.swift` | ours |  | 69 | 1 | image generation frames and progress |
+| `Sources/OTWorkerEngine/WorkerInput.swift` | ours |  | 18 | 1 | worker command queue and fatal input latch |
+| `Sources/OTWorkerEngine/WorkerMessages.swift` | ours |  | 134 | 1 |  |
+| `Sources/OTWorkerEngine/WorkerProcess.swift` | ours |  | 79 | 1 |  |
 | `Sources/OTWorkerEngine/WorkerProcessGroup.swift` | ours |  | 17 | 1 |  |
 | `Sources/otensix/Audio.swift` | ours |  | 65 | 1 | otensix transcribe and speak |
 | `Sources/otensix/Embed.swift` | ours |  | 41 | 1 | otensix embed |
 | `Sources/otensix/Forecast.swift` | ours |  | 35 | 1 | otensix forecast |
 | `Sources/otensix/ForecastCSV.swift` | ours |  | 103 | 1 | forecast CSV input and output |
+| `Sources/otensix/Image.swift` | ours |  | 37 | 1 | otensix image |
 | `Sources/otensix/List.swift` | ours |  | 9 | 1 |  |
 | `Sources/otensix/Otensix.swift` | ours |  | 12 | 1 |  |
 | `Sources/otensix/PS.swift` | ours |  | 31 | 1 |  |
 | `Sources/otensix/Pull.swift` | ours |  | 18 | 1 |  |
 | `Sources/otensix/Remove.swift` | ours |  | 6 | 1 |  |
-| `Sources/otensix/Run.swift` | ours |  | 120 | 1 |  |
-| `Sources/otensix/RunInterrupts.swift` | ours |  | 42 | 1 |  |
+| `Sources/otensix/Run.swift` | ours |  | 122 | 1 |  |
+| `Sources/otensix/RunInterrupts.swift` | ours |  | 56 | 1 |  |
 | `Sources/otensix/RunOutput.swift` | ours |  | 41 | 1 |  |
 | `Sources/otensix/Serve.swift` | ours |  | 63 | 1 |  |
 | `Sources/otensix/ServeFakeEngine.swift` | ours |  | 71 | 1 | an engine without a device, for server checks |
@@ -144,14 +152,17 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `shim/tensor.cpp` | ours |  | 83 | 10 |  |
 | `shim/trace.cpp` | ours |  | 19 | 1 |  |
 | `tests/audio.sh` | ours |  | 338 | 4 | CLI and HTTP audio checks |
-| `tests/embed.sh` | ours |  | 460 | 4 | embedding route, CLI, protocol and scheduler checks |
-| `tests/release.sh` | ours |  | 471 | 8 | release and reload checks |
+| `tests/embed.sh` | ours |  | 464 | 4 | embedding route, CLI, protocol and scheduler checks |
+| `tests/image.sh` | ours |  | 772 | 5 | image route, CLI, protocol and scheduler checks |
+| `tests/image_output_gate.c` | ours |  | 47 | 1 | macOS gates for CLI output and worker lifecycle checks |
+| `tests/image_worker_input.swift` | ours |  | 13 | 1 | worker write acceptance and discard checks |
+| `tests/release.sh` | ours |  | 496 | 9 | release and reload checks |
 | `tests/release_interleavings.swift` | ours |  | 334 | 1 | scheduler release and reload races driven by a controlled engine |
-| `tests/serve-shutdown.sh` | ours |  | 80 | 3 | serve signal and worker shutdown checks |
+| `tests/serve-shutdown.sh` | ours |  | 90 | 4 | serve signal and worker shutdown checks |
 | `tests/settings.sh` | ours |  | 126 | 5 | keep-alive and worker start timeout checks |
 | `tests/stop-configuration.sh` | ours |  | 77 | 4 | tokenizer EOS stop-ID checks |
 | `tests/stub_speech_worker.py` | ours |  | 74 | 2 | protocol 1 worker for audio checks |
-| `tests/stub_worker.py` | ours |  | 259 | 7 | protocol 1 worker for shutdown, settings, stop-ID and release checks |
+| `tests/stub_worker.py` | ours |  | 436 | 7 | protocol 1 worker for shutdown, settings, stop-ID and release checks |
 
 ## Method
 
@@ -185,6 +196,8 @@ counted on 2026-12-07, the same way.
 after that change, the same way.
 The files changed or added for audio (transcription and speech) were counted on 2026-12-08 after that change, the
 same way.
+The files changed or added for image generation (`otensix image` and `POST /v1/images/generations`) were counted on
+2026-12-11 after that change, the same way.
 
 1. **Line comparison.** Of 10,093 lines compared, 202 are found in tt-metal's tree and 1 in
    tensix-runner's. The lines found are SPDX license lines, `#include` lines of TT-NN and tt-metalium headers, calls

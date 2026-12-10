@@ -19,12 +19,16 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     private struct Pending {
         let expected: ReplyType
         var receiver: ReplyReceiver
+        var write: WorkerInput.Write? = nil
     }
 
     private enum WorkerExit {
         case waiting(Task<Void, Never>)
         case timedOut
+        case unconfirmed
     }
+
+    private struct WriteRejected: Error {}
 
     private let configuration: WorkerConfiguration?
     private let logger: Logger
@@ -38,20 +42,29 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     private var process: WorkerProcess?
     private var workerProcessNumber: UInt64 = 0
     private var exitingWorker: WorkerExit?
-    private var outgoing: AsyncStream<[UInt8]>.Continuation? { process?.input }
+    private var outgoing: WorkerInput? { process?.input }
+    package var hasConfirmedExit: Bool {
+        if case .unconfirmed = exitingWorker { return false }
+        return process == nil
+    }
     private var startupHello: WorkerHello?
     private var resolvedStartupTimeout = WorkerConfiguration.defaultStartupTimeout
     package private(set) var dispatchedModel: ModelRef?
     private var loadedOnSimulator = false
     private var loadedEmbedding: EmbeddingMetadata?
+    private var loadedImageFamily: ImageModelFamily?
     private var stdoutDrained = false
-    private var helloTimer: Task<Void, Never>?
+    private var replyTimer: Task<Void, Never>?
     private var shutdownTimer: Task<Void, Never>?
     private var pending: Pending?
     private var generation: WorkerGeneration?
     private var activeForecast: WorkerForecast?
     private var activeEmbedding: WorkerEmbedding?
     private var activeAudio: WorkerAudio?
+    private var activeImage: WorkerImage?
+    private var inferenceWrite: WorkerInput.Write?
+    private var waitingToReplayUnsentInference = false
+    private var startingImageLoad = false
     private var cancellationTimer: Task<Void, Never>?
     private var operationInProgress = false
     private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
@@ -62,9 +75,14 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     private var closing = false
     private var releaseNotice: EngineNotice?
     private var releasedRequestID: String?
-    private var releaseNoticeInProgress: UInt64?
+    private var releasedRequestTimer: Task<Void, Never>?
+    private var releaseUpdate: Task<Void, Never>?
+    private var releaseUpdateNumber: UInt64 = 0
     private var exitNoticeInProgress: UInt64?
+    private var drainingFailedBatch = false
     private var noticeHandler: (@Sendable (EngineNotice) async -> Void)?
+
+    private var controlReplyTimeout: Duration { min(shutdownTimeout, .seconds(5)) }
 
     /// Use `isolateProcessGroup` when the parent handles terminal interrupts itself.
     public init(
@@ -115,7 +133,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     public func start() async throws -> WorkerHello {
         while true {
             try Task.checkCancellation()
-            if exitNoticeInProgress != nil {
+            if releaseUpdate != nil || exitNoticeInProgress != nil || drainingFailedBatch {
                 try await waitForChange()
                 continue
             }
@@ -144,7 +162,11 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     /// If a canceled load succeeds, the worker unloads it before later requests.
     public func load(_ model: ModelRef, _ options: LoadOptions) async throws -> LoadInfo {
         try await acquireTurn()
-        defer { releaseTurn() }
+        defer {
+            startingImageLoad = false
+            releaseTurn()
+        }
+        startingImageLoad = options.imageFamily != nil
         if let terminalError {
             try await waitForWorkerExit(after: terminalError)
             try Task.checkCancellation()
@@ -157,6 +179,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         if options.requiresForecast { try hello.requireForecast() }
         if options.requiresEmbedding { try hello.requireEmbedding() }
         if let feature = options.requiresAudio { try hello.requireAudio(feature) }
+        if options.imageFamily != nil { try hello.requireImageGeneration() }
         let reply = try await request(WorkerRequest(
             type: .load, dir: model.exportDir, maxSeq: options.maxSeq, trace: options.trace,
             traceMB: options.traceMB, deviceID: options.deviceID, kernels: options.kernels
@@ -168,6 +191,11 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         if let feature = options.requiresAudio, info.family != feature.modelType || info.embedding != nil {
             throw WorkerEngineError.protocolViolation("the worker loaded \(info.family) for \(feature.rawValue)")
         }
+        if let family = options.imageFamily, info.family != family.rawValue {
+            let error = WorkerEngineError.protocolViolation("the worker loaded \(info.family) for \(family.rawValue)")
+            fail(error)
+            throw error
+        }
         loadedOnSimulator = info.device.simulator
         return LoadInfo(family: info.family, maxSeq: info.maxSeq, seconds: info.seconds,
                         device: info.device, workerProcess: workerProcess, embedding: info.embedding)
@@ -177,6 +205,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         try await acquireTurn()
         defer { releaseTurn() }
         _ = try await start()
+        try requireTextModel()
         let reply = try await request(WorkerRequest(type: .encode, text: text), expecting: .encoded)
         guard case .encoded(let ids) = reply else { throw unexpectedReply(reply.type) }
         return ids
@@ -186,6 +215,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         try await acquireTurn()
         defer { releaseTurn() }
         _ = try await start()
+        try requireTextModel()
         let reply = try await request(WorkerRequest(type: .render, messages: messages, think: think), expecting: .rendered)
         guard case .rendered(let text) = reply else { throw unexpectedReply(reply.type) }
         return text
@@ -194,25 +224,39 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     public func unload() async throws {
         try await acquireTurn()
         defer { releaseTurn() }
-        if let terminalError {
-            try await waitForWorkerExit(after: terminalError)
-            throw terminalError
+        do {
+            _ = try await start()
+            _ = try await request(WorkerRequest(type: .unload), expecting: .unloaded)
+            await releaseUpdate?.value
+        } catch {
+            await releaseUpdate?.value
+            if let terminalError {
+                do {
+                    try await waitForWorkerExit(after: terminalError, cancellable: false)
+                } catch {
+                    throw EngineUnloadExitUnconfirmed()
+                }
+                // A terminated worker has released the device even when it never replied to unload.
+                if case .unloadTimedOut = terminalError { return }
+            }
+            throw error
         }
-        _ = try await start()
-        _ = try await request(WorkerRequest(type: .unload), expecting: .unloaded)
         loadedOnSimulator = false
     }
 
-    private func waitForWorkerExit(after error: WorkerEngineError) async throws {
-        while let exitingWorker {
-            guard case .waiting = exitingWorker else { throw error }
-            try await waitForChange()
+    private func waitForWorkerExit(after error: WorkerEngineError, cancellable: Bool = true) async throws {
+        while exitingWorker != nil || exitNoticeInProgress != nil {
+            switch exitingWorker {
+            case .timedOut, .unconfirmed: throw error
+            default: break
+            }
+            try await waitForChange(cancellable: cancellable)
         }
     }
 
     private func acquireTurn(forGeneration: Bool = false) async throws {
         while operationInProgress || pending != nil || generation != nil || activeForecast != nil
-                || activeEmbedding != nil || activeAudio != nil {
+                || activeEmbedding != nil || activeAudio != nil || activeImage != nil {
             try Task.checkCancellation()
             if let active = generation {
                 if active.consumer.isTerminated {
@@ -267,20 +311,47 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         guard !closing, let outgoing else { throw WorkerEngineError.closed }
         let frame = try FrameCodec.encode(request)
         let id = UUID()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                guard !Task.isCancelled else {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                pending = Pending(expected: expecting, receiver: .caller(id, continuation))
-                if expecting == .hello { watchHello(after: resolvedStartupTimeout) }
-                let sent = outgoing.yield(frame)
-                if let model, case .enqueued = sent { dispatchedModel = model }
-            }
-        } onCancel: {
+        return try await send(frame, to: outgoing, onCancel: {
             Task { await self.abandonRequest(id) }
+        }) { write, continuation in
+            pending = Pending(expected: expecting, receiver: .caller(id, continuation), write: write)
+            if let model { dispatchedModel = model }
+            watchReply(expecting)
         }
+    }
+
+    private func send<Value: Sendable>(
+        _ frame: [UInt8], to outgoing: WorkerInput, onCancel: @Sendable () -> Void,
+        register: (WorkerInput.Write, CheckedContinuation<Value, any Error>) -> Void
+    ) async throws -> Value {
+        do {
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    guard !Task.isCancelled else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    guard let write = outgoing.enqueue(frame) else {
+                        continuation.resume(throwing: WriteRejected())
+                        return
+                    }
+                    register(write, continuation)
+                }
+            } onCancel: {
+                onCancel()
+            }
+        } catch is WriteRejected {
+            try await waitForRejectedWrite()
+        }
+    }
+
+    private func waitForRejectedWrite() async throws -> Never {
+        // The stdout reader can latch a fatal frame before this actor has received the batch.
+        while terminalError == nil, process != nil, !closing {
+            do { try await waitForChange() } catch { try Task.checkCancellation() }
+        }
+        try await refuseReleasedModel()
+        throw terminalError ?? WorkerEngineError.closed
     }
 
     private func abandonRequest(_ id: UUID) {
@@ -296,17 +367,17 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
             _ = unexpectedReply(type)
             return
         }
-        if pending.expected == .hello {
-            helloTimer?.cancel()
-            helloTimer = nil
-        }
+        replyTimer?.cancel()
+        replyTimer = nil
         self.pending = nil
         if case .success(.loaded(let info)) = result {
             releaseNotice = nil
             loadedEmbedding = info.embedding
+            loadedImageFamily = ImageModelFamily(rawValue: info.family)
         } else if case .success(.unloaded) = result {
             dispatchedModel = nil
             loadedEmbedding = nil
+            loadedImageFamily = nil
         }
         switch pending.receiver {
         case .startup:
@@ -323,9 +394,11 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
                     fail(.protocolViolation("could not send unload after a canceled load"))
                     return
                 }
-                self.pending = Pending(expected: .unloaded, receiver: .loadCleanup)
-                outgoing.yield(frame)
-                return
+                if outgoing.enqueue(frame) != nil {
+                    self.pending = Pending(expected: .unloaded, receiver: .loadCleanup)
+                    watchReply(.unloaded)
+                    return
+                }
             }
         case .loadCleanup:
             if case .failure(let error) = result { fail(error) }
@@ -361,10 +434,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     public func forecast(_ params: ForecastParams) async throws -> ForecastResult {
         try await acquireTurn()
         defer { releaseTurn() }
-        try await refuseReleasedModel()
-        let hello = try await start()
-        try Task.checkCancellation()
-        try await refuseReleasedModel()
+        let hello = try await readyForInference()
         guard !closing, let outgoing else { throw terminalError ?? WorkerEngineError.closed }
         try hello.requireForecast()
         let number = Self.ids.add(1, ordering: .relaxed).newValue
@@ -372,20 +442,39 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         let frame = try FrameCodec.encode(WorkerRequest(
             type: .forecast, id: id, series: params.series, horizon: params.horizon
         ))
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                guard !Task.isCancelled else {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                activeForecast = WorkerForecast(
-                    number: number, seriesCount: params.series.count, horizon: params.horizon,
-                    receiver: .caller(continuation)
-                )
-                outgoing.yield(frame)
-            }
-        } onCancel: {
+        return try await send(frame, to: outgoing, onCancel: {
             Task { await self.cancelForecast(number: number) }
+        }) { write, continuation in
+            inferenceWrite = write
+            activeForecast = WorkerForecast(
+                number: number, seriesCount: params.series.count, horizon: params.horizon,
+                receiver: .caller(continuation)
+            )
+        }
+    }
+
+    public func generateImage(_ params: ImageGenerationParams) async throws -> ImageGenerationResult {
+        try await acquireTurn()
+        defer { releaseTurn() }
+        let hello = try await readyForInference()
+        guard !closing, let outgoing else { throw terminalError ?? WorkerEngineError.closed }
+        try hello.requireImageGeneration()
+        guard loadedImageFamily != nil else {
+            throw ImageGenerationError.invalid("The loaded model does not support image generation.", param: "model")
+        }
+        let number = Self.ids.add(1, ordering: .relaxed).newValue
+        let frame = try FrameCodec.encode(WorkerImageRequest(id: "r\(number)", params: params))
+        return try await send(frame, to: outgoing, onCancel: {
+            Task { await self.cancelImage(number: number) }
+        }) { write, continuation in
+            inferenceWrite = write
+            activeImage = WorkerImage(number: number, params: params, continuation: continuation)
+        }
+    }
+
+    private func requireTextModel() throws {
+        if loadedImageFamily != nil {
+            throw ImageGenerationError.invalid("Use image generation with the loaded model.", param: "model")
         }
     }
 
@@ -393,10 +482,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         try EmbeddingLimits.validateInputs(params.inputs)
         try await acquireTurn()
         defer { releaseTurn() }
-        try await refuseReleasedModel()
-        let hello = try await start()
-        try Task.checkCancellation()
-        try await refuseReleasedModel()
+        let hello = try await readyForInference()
         guard !closing, let outgoing else { throw terminalError ?? WorkerEngineError.closed }
         try hello.requireEmbedding()
         guard let loadedEmbedding else {
@@ -409,21 +495,15 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         let maxPromptTokens = min(params.maxTokens, EmbeddingLimits.promptTokens) * params.inputs.count
         let number = Self.ids.add(1, ordering: .relaxed).newValue
         let frame = try FrameCodec.encode(WorkerEmbeddingRequest(id: "r\(number)", params: params))
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                guard !Task.isCancelled else {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                activeEmbedding = WorkerEmbedding(
-                    number: number, inputCount: params.inputs.count, dimensions: width,
-                    maxPromptTokens: min(EmbeddingLimits.promptTokens, maxPromptTokens),
-                    continuation: continuation
-                )
-                outgoing.yield(frame)
-            }
-        } onCancel: {
+        return try await send(frame, to: outgoing, onCancel: {
             Task { await self.cancelEmbedding(number: number) }
+        }) { write, continuation in
+            inferenceWrite = write
+            activeEmbedding = WorkerEmbedding(
+                number: number, inputCount: params.inputs.count, dimensions: width,
+                maxPromptTokens: min(EmbeddingLimits.promptTokens, maxPromptTokens),
+                continuation: continuation
+            )
         }
     }
 
@@ -453,10 +533,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     {
         try await acquireTurn()
         defer { releaseTurn() }
-        try await refuseReleasedModel()
-        let hello = try await start()
-        try await refuseReleasedModel()
-        try Task.checkCancellation()
+        let hello = try await readyForInference()
         guard !closing, let outgoing else { throw terminalError ?? WorkerEngineError.closed }
         try hello.requireAudio(feature)
         let reportsStart = hello.features.contains("audio_start")
@@ -466,18 +543,12 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         request.notifyStart = reportsStart ? true : nil
         let frame = try FrameCodec.encode(request)
         do {
-            let reply: WorkerReply = try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    guard !Task.isCancelled else {
-                        continuation.resume(throwing: CancellationError())
-                        return
-                    }
-                    activeAudio = WorkerAudio(number: number, expected: expected, reportsStart: reportsStart,
-                                              continuation: continuation)
-                    outgoing.yield(frame)
-                }
-            } onCancel: {
+            let reply: WorkerReply = try await send(frame, to: outgoing, onCancel: {
                 Task { await self.cancelAudio(number: number) }
+            }) { write, continuation in
+                inferenceWrite = write
+                activeAudio = WorkerAudio(number: number, expected: expected, reportsStart: reportsStart,
+                                          continuation: continuation)
             }
             try Task.checkCancellation()
             return reply
@@ -496,6 +567,10 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
 
     /// Cancel active work or a submitted generation waiting to start.
     public func cancel() {
+        if let active = activeImage {
+            cancelImage(number: active.number)
+            return
+        }
         if let active = activeAudio {
             cancelAudio(number: active.number)
             return
@@ -524,19 +599,21 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         do {
             try await acquireTurn(forGeneration: true)
             defer { releaseTurn() }
-            try await refuseReleasedModel()
-            let hello = try await start()
-            try Task.checkCancellation()
-            try await refuseReleasedModel()
+            let hello = try await readyForInference()
             guard !closing, let outgoing else { throw terminalError ?? WorkerEngineError.closed }
+            try requireTextModel()
             if params.image != nil { try hello.requireImage() }
             let frame = try FrameCodec.encode(WorkerRequest(
                 type: .generate, id: request.id, tokens: ids, maxNew: params.maxNew, stopIDs: params.stopIDs,
                 image: params.image
             ))
             guard removePreparing(request.number) != nil else { return }
+            guard let write = outgoing.enqueue(frame) else {
+                do { try await waitForRejectedWrite() } catch { request.continuation.finish(throwing: error) }
+                return
+            }
+            inferenceWrite = write
             generation = request
-            outgoing.yield(frame)
         } catch {
             removePreparing(request.number)?.continuation.finish(throwing: error)
         }
@@ -549,8 +626,26 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         }
     }
 
+    private func readyForInference() async throws -> WorkerHello {
+        try await refuseReleasedModel()
+        let hello: WorkerHello
+        do {
+            hello = try await start()
+        } catch {
+            try Task.checkCancellation()
+            try await refuseReleasedModel()
+            throw error
+        }
+        try Task.checkCancellation()
+        try await refuseReleasedModel()
+        return hello
+    }
+
     private func refuseReleasedModel() async throws {
-        while releaseNoticeInProgress != nil || exitNoticeInProgress != nil { try await waitForChange() }
+        while releaseUpdate != nil || exitNoticeInProgress != nil || drainingFailedBatch {
+            try await waitForChange()
+        }
+        if failedWhileIdle, let terminalError { try await waitForWorkerExit(after: terminalError) }
         if let releaseNotice { throw EngineModelReleased(releaseNotice) }
     }
 
@@ -564,6 +659,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     }
 
     private func watchCancellation() {
+        guard releasedRequestID == nil else { return }
         cancellationTimer?.cancel()
         let timeout = cancellationTimeoutOverride ?? .seconds(loadedOnSimulator ? 7_200 : 30)
         logger.debug("Waiting up to \(timeout) for worker cancellation.")
@@ -572,7 +668,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
 
     private func sendCancel(id: String) {
         if let frame = try? FrameCodec.encode(WorkerRequest(type: .cancel, id: id)) {
-            outgoing?.yield(frame)
+            outgoing?.enqueue(frame)
         }
     }
 
@@ -605,6 +701,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     }
 
     private func finishGeneration() {
+        inferenceWrite = nil
         generation = nil
         cancellationTimer?.cancel()
         cancellationTimer = nil
@@ -612,6 +709,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     }
 
     private func finishForecast() {
+        inferenceWrite = nil
         activeForecast = nil
         cancellationTimer?.cancel()
         cancellationTimer = nil
@@ -627,6 +725,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     }
 
     private func finishEmbedding(_ result: Result<EmbeddingResult, any Error>) {
+        inferenceWrite = nil
         let active = activeEmbedding
         activeEmbedding = nil
         cancellationTimer?.cancel()
@@ -644,12 +743,51 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     }
 
     private func finishAudio(_ result: Result<WorkerReply, any Error>) {
+        inferenceWrite = nil
         let active = activeAudio
         activeAudio = nil
         cancellationTimer?.cancel()
         cancellationTimer = nil
         active?.continuation.resume(with: result)
         resumeWaiters()
+    }
+
+    private func cancelImage(number: UInt64) {
+        guard !closing, outgoing != nil, let active = activeImage,
+              active.number == number, !active.cancelSent else { return }
+        activeImage?.cancelSent = true
+        sendCancel(id: active.id)
+        watchCancellation()
+    }
+
+    private func finishImage(_ result: Result<ImageGenerationResult, any Error>) {
+        inferenceWrite = nil
+        let active = activeImage
+        activeImage = nil
+        cancellationTimer?.cancel()
+        cancellationTimer = nil
+        active?.continuation.resume(with: result)
+        resumeWaiters()
+    }
+
+    private func finishImageError(_ error: WorkerEngineError, active: WorkerImage) {
+        switch error {
+        case .worker(kind: "cancel", _, _) where active.cancelSent || closing:
+            finishImage(.failure(CancellationError()))
+        case .replyTooLarge(let message) where active.started:
+            finishImage(.failure(ImageGenerationError.outputTooLarge(message)))
+        case .worker(kind: "image", let message, let param?):
+            let publicFields: Set<String> = ["model", "prompt", "negative_prompt", "size", "steps", "guidance", "seed", "n"]
+            guard publicFields.contains(param) else {
+                fail(.protocolViolation("image error has an invalid param"))
+                return
+            }
+            finishImage(.failure(ImageGenerationError.invalid(message, param: param)))
+        case .worker(kind: "image", _, nil):
+            fail(.protocolViolation("image error is missing param"))
+        default:
+            finishImage(.failure(error))
+        }
     }
 
     private func receiveAudio(_ reply: WorkerReply, id: String) {
@@ -667,19 +805,22 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         case .reply(.released(let reason)):
             guard (pending == nil || pending?.expected == .unloaded),
                   generation?.receivedToken != true, activeEmbedding?.started != true,
-                  activeAudio?.started != true, releasedRequestID == nil else {
+                  activeAudio?.started != true, activeImage?.started != true, releasedRequestID == nil else {
                 fail(.protocolViolation("unexpected released reply"))
                 return
             }
-            releasedRequestID = generation?.id ?? activeForecast?.id ?? activeEmbedding?.id ?? activeAudio?.id
+            releasedRequestID = activeImage?.id ?? generation?.id ?? activeForecast?.id ?? activeEmbedding?.id ?? activeAudio?.id
             loadedEmbedding = nil
+            loadedImageFamily = nil
             let notice = EngineNotice.released(reason, workerProcess: workerProcess)
             releaseNotice = notice
-            releaseNoticeInProgress = workerProcess
-            await noticeHandler?(notice)
-            if releaseNoticeInProgress == workerProcess { releaseNoticeInProgress = nil }
-            guard workerProcessNumber == workerProcess else { return }
-            resumeWaiters()
+            if releasedRequestID != nil {
+                cancellationTimer?.cancel()
+                cancellationTimer = nil
+                let timeout = controlReplyTimeout
+                releasedRequestTimer = watchdog(after: timeout, error: .releaseAcknowledgmentTimedOut(timeout))
+            }
+            notifyRelease(notice, from: workerProcess)
         case .reply(.status(let detail)):
             guard pending?.expected == .loaded else {
                 fail(.protocolViolation("unexpected status reply"))
@@ -765,11 +906,41 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
             } catch {
                 fail(.protocolViolation("invalid embed_result"))
             }
+        case .reply(.imageProgress(let progress)):
+            guard activeImage?.id == progress.id, releasedRequestID == nil else {
+                fail(.protocolViolation("unexpected image_progress or unknown image id"))
+                return
+            }
+            do { try activeImage?.receive(progress) } catch let error as WorkerEngineError {
+                fail(error)
+            } catch {
+                fail(.protocolViolation("invalid image_progress"))
+            }
+        case .reply(.imageResult(let reply)):
+            guard let active = activeImage, active.id == reply.id, active.started, releasedRequestID == nil else {
+                fail(.protocolViolation("unexpected image_result or unknown image id"))
+                return
+            }
+            do {
+                // The worker's result is terminal even when a cancel was sent while it was being written.
+                let result = try reply.result(for: active.params)
+                if active.cancelSent { logger.info("Worker delivered a committed image after cancellation.") }
+                finishImage(.success(result))
+            } catch let error as WorkerEngineError {
+                fail(error)
+            } catch {
+                fail(.protocolViolation("invalid image_result"))
+            }
         case .reply(.error(let id?, let error)):
-            let requestError: any Error = if releasedRequestID == id, let releaseNotice {
-                EngineModelReleased(releaseNotice)
+            let requestError: any Error
+            if releasedRequestID == id, let releaseNotice {
+                releasedRequestTimer?.cancel()
+                releasedRequestTimer = nil
+                await releaseUpdate?.value
+                guard terminalError == nil else { return }
+                requestError = EngineModelReleased(releaseNotice)
             } else {
-                error
+                requestError = error
             }
             if let active = generation, active.id == id {
                 releasedRequestID = nil
@@ -790,6 +961,13 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
             } else if let active = activeEmbedding, active.id == id {
                 releasedRequestID = nil
                 finishEmbeddingError(error, release: requestError as? EngineModelReleased, cancelSent: active.cancelSent)
+            } else if let active = activeImage, active.id == id {
+                releasedRequestID = nil
+                if let release = requestError as? EngineModelReleased {
+                    finishImage(.failure(release))
+                } else {
+                    finishImageError(error, active: active)
+                }
             } else if let active = activeAudio, active.id == id {
                 releasedRequestID = nil
                 if active.cancelSent {
@@ -816,6 +994,24 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         case .reply(let reply):
             completeRequest(.success(reply))
         }
+    }
+
+    private func notifyRelease(_ notice: EngineNotice, from workerProcess: UInt64) {
+        let handler = noticeHandler
+        let previousUpdate = releaseUpdate
+        releaseUpdateNumber += 1
+        let update = releaseUpdateNumber
+        releaseUpdate = Task { [weak self] in
+            await previousUpdate?.value
+            await handler?(notice)
+            await self?.releaseUpdated(update, from: workerProcess)
+        }
+    }
+
+    private func releaseUpdated(_ update: UInt64, from workerProcess: UInt64) {
+        guard workerProcessNumber == workerProcess, releaseUpdateNumber == update else { return }
+        releaseUpdate = nil
+        resumeWaiters()
     }
 
     private func finishEmbeddingError(_ error: WorkerEngineError, release: EngineModelReleased?, cancelSent: Bool) {
@@ -847,15 +1043,18 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
     public func shutdown() async {
         if !closing {
             closing = true
-            helloTimer?.cancel()
-            helloTimer = nil
+            replyTimer?.cancel()
+            replyTimer = nil
+            releasedRequestTimer?.cancel()
+            releasedRequestTimer = nil
             cancellationTimer?.cancel()
             cancellationTimer = nil
             if let active = generation, !active.cancelSent { sendCancel(id: active.id) }
             if let active = activeForecast, !active.cancelSent { sendCancel(id: active.id) }
             if let active = activeEmbedding, !active.cancelSent { sendCancel(id: active.id) }
             if let active = activeAudio, !active.cancelSent { sendCancel(id: active.id) }
-            if let frame = try? FrameCodec.encode(WorkerRequest(type: .exit)) { outgoing?.yield(frame) }
+            if let active = activeImage, !active.cancelSent { sendCancel(id: active.id) }
+            if let frame = try? FrameCodec.encode(WorkerRequest(type: .exit)) { outgoing?.enqueue(frame) }
             process?.closeInput()
             watchExit()
         }
@@ -874,11 +1073,11 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
             do {
                 try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(50))))
             } catch {
-                return process == nil
+                return hasConfirmedExit
             }
         }
         if process != nil { logger.warning("Worker exit was not confirmed within \(timeout) of forced shutdown.") }
-        return process == nil
+        return hasConfirmedExit
     }
 
     private func launch() throws {
@@ -888,6 +1087,7 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         startupHello = nil
         loadedOnSimulator = false
         loadedEmbedding = nil
+        loadedImageFamily = nil
         stdoutDrained = false
         stderrLines.removeAll()
         issue = nil
@@ -896,18 +1096,24 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
         guard processGroup.beginLaunch() else { throw WorkerEngineError.closed }
         workerProcessNumber += 1
         let workerProcess = workerProcessNumber
-        releaseNoticeInProgress = nil
         exitNoticeInProgress = nil
         process = WorkerProcess(target: resolved.target, isolateProcessGroup: isolateProcessGroup, processGroup: processGroup) {
             [weak self] event in
             await self?.receive(event, from: workerProcess)
         }
-        outgoing?.yield(hello)
-        watchHello(after: resolvedStartupTimeout)
+        outgoing?.enqueue(hello)
+        watchReply(.hello)
     }
 
-    private func watchHello(after timeout: Duration) {
-        helloTimer = watchdog(after: timeout, error: .helloTimedOut(timeout))
+    private func watchReply(_ expected: ReplyType) {
+        switch expected {
+        case .hello:
+            replyTimer = watchdog(after: resolvedStartupTimeout, error: .helloTimedOut(resolvedStartupTimeout))
+        case .unloaded:
+            replyTimer = watchdog(after: controlReplyTimeout, error: .unloadTimedOut(controlReplyTimeout))
+        default:
+            break
+        }
     }
 
     private func watchExit() {
@@ -926,14 +1132,21 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
 
     private func watchdogExpired(_ error: WorkerEngineError) {
         guard !Task.isCancelled, terminalError == nil else { return }
-        if case .shutdownTimedOut = error { logger.warning("\(error)") }
+        switch error {
+        case .shutdownTimedOut, .unloadTimedOut, .releaseAcknowledgmentTimedOut: logger.warning("\(error)")
+        default: break
+        }
         fail(error)
     }
 
     private func receive(_ event: WorkerProcess.Event, from workerProcess: UInt64) async {
         guard workerProcessNumber == workerProcess else { return }
         switch event {
-        case .frame(let frame): await receive(frame, from: workerProcess)
+        case .frames(let frames, let failure):
+            drainingFailedBatch = failure != nil
+            for frame in frames { await receive(frame, from: workerProcess) }
+            drainingFailedBatch = false
+            if let failure { fail(failure, discardingWrites: true) }
         case .stderr(let line):
             logger.warning("worker: \(line)")
             stderrLines.append(line)
@@ -946,36 +1159,66 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
             if issue == nil { issue = detail }
             process?.closeInput()
             watchExit()
-        case .protocolError(let error): fail(error)
+        case .protocolError(let error): fail(error, discardingWrites: true)
         case .exited(let result): await processExited(result, from: workerProcess)
         }
     }
 
-    private func processExited(_ result: Result<WorkerProcess.ExitStatus, any Error>, from workerProcess: UInt64) async {
-        if case .success(let status) = result { logger.info("Worker exit status: \(status.description).") }
+    private func processExited(_ result: WorkerProcess.Exit, from workerProcess: UInt64) async {
+        if case .reaped(let status) = result { logger.info("Worker exit status: \(status.description).") }
+        await releaseUpdate?.value
+        guard workerProcessNumber == workerProcess else { return }
         let canReplayEmbedding = activeEmbedding.map { !$0.started && stdoutDrained } ?? true
         let canReplayAudio = activeAudio.map { $0.reportsStart && !$0.started && stdoutDrained } ?? true
+        let canReplayImage = activeImage.map { !$0.started && stdoutDrained && releasedRequestID == nil } ?? true
         // An active forecast has not returned a result yet; a completed one is removed immediately.
         let canReportRelease = !closing && (terminalError == nil
             ? (pending == nil || pending?.expected == .unloaded) && generation?.receivedToken != true
-                && canReplayEmbedding && canReplayAudio
+                && canReplayEmbedding && canReplayAudio && canReplayImage
             : failedWhileIdle)
         process = nil
-        dispatchedModel = nil
         shutdownTimer?.cancel()
         shutdownTimer = nil
         if case .waiting(let timer) = exitingWorker { timer.cancel() }
-        exitingWorker = nil
-        if terminalError != nil {
-            if canReportRelease, case .success(let status) = result {
-                await noticeHandler?(.exited(status.code, workerProcess: workerProcess))
-            }
-            guard workerProcessNumber == workerProcess else { return }
+        if case .unconfirmed(let cause) = result {
+            exitingWorker = .unconfirmed
+            let error = terminalError ?? .exitUnconfirmed(cause)
+            fail(error)
+            failPendingRequest(throwing: error)
+            finishUnsentInference(throwing: error)
             resumeWaiters()
             return
         }
+        dispatchedModel = nil
+        exitingWorker = nil
+        if let terminalError {
+            if pending?.expected == .loaded, case .reaped = result {
+                failPendingRequest(throwing: EngineLoadExited(terminalError.description))
+            } else {
+                failPendingRequest(throwing: terminalError)
+            }
+            if canReportRelease, case .reaped(let status) = result {
+                let notice = EngineNotice.exited(status.code, workerProcess: workerProcess)
+                if releaseNotice?.workerProcess != workerProcess { releaseNotice = notice }
+                exitNoticeInProgress = workerProcess
+                await noticeHandler?(notice)
+                if exitNoticeInProgress == workerProcess { exitNoticeInProgress = nil }
+            }
+            guard workerProcessNumber == workerProcess else { return }
+            if let releaseNotice, canReportRelease {
+                finishUnsentInference(throwing: EngineModelReleased(releaseNotice))
+            } else {
+                finishUnsentInference(throwing: terminalError)
+            }
+            resumeWaiters()
+            return
+        }
+        if activeImage != nil, releasedRequestID != nil {
+            fail(.protocolViolation("released image request is missing its terminal error"))
+            return
+        }
         switch result {
-        case .success(let status):
+        case .reaped(let status):
             if canReportRelease {
                 let notice = EngineNotice.exited(status.code, workerProcess: workerProcess)
                 if releaseNotice?.workerProcess != workerProcess { releaseNotice = notice }
@@ -987,7 +1230,8 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
             let error = WorkerEngineError.exited(status: status.description, stderr: stderrLines, detail: issue)
             let reported: (any Error)? = if canReportRelease, let releaseNotice {
                 EngineModelReleased(releaseNotice)
-            } else if pending?.expected == .loaded {
+            } else if stdoutDrained, pending?.expected == .loaded
+                        || (startingImageLoad && pending?.expected == .hello) {
                 EngineLoadExited(error.description)
             } else {
                 nil
@@ -995,45 +1239,47 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
             fail(error, reportAs: reported)
             // fail() may have already run while the exit notice was being delivered.
             resumeWaiters()
-        case .failure(let cause): fail(.launchFailed(String(describing: cause)))
+        case .notSpawned(let cause): fail(.launchFailed(cause))
+        case .unconfirmed: break // Handled before clearing the worker's exit state.
         }
     }
 
-    private func fail(_ error: WorkerEngineError, reportAs reported: (any Error)? = nil) {
+    private func fail(
+        _ error: WorkerEngineError, reportAs reported: (any Error)? = nil, discardingWrites: Bool = false
+    ) {
         guard terminalError == nil else { return }
         let requestError = reported ?? error
+        waitingToReplayUnsentInference = !closing && discardingWrites && inferenceWrite?.mayHaveReachedWorker == false
         failedWhileIdle = !closing && (pending == nil || pending?.expected == .unloaded)
-            && generation == nil && activeForecast == nil && activeEmbedding == nil && activeAudio == nil
+            && (inferenceWrite == nil || waitingToReplayUnsentInference)
         if case .protocolViolation = error { logger.warning("\(error)") }
         terminalError = error
-        process?.closeInput()
-        helloTimer?.cancel()
-        helloTimer = nil
+        process?.closeInput(abort: true)
+        replyTimer?.cancel()
+        replyTimer = nil
+        releasedRequestTimer?.cancel()
+        releasedRequestTimer = nil
         shutdownTimer?.cancel()
         shutdownTimer = nil
         cancellationTimer?.cancel()
         cancellationTimer = nil
-        if case .caller(_, let continuation) = pending?.receiver { continuation.resume(throwing: requestError) }
-        pending = nil
-        let queued = preparing.withLock { requests in
-            let queued = requests
-            requests.removeAll()
-            return queued
+        // A load dropped by the writer can restart on a replacement once this worker is reaped.
+        if !(discardingWrites && pending?.expected == .loaded && pending?.write?.mayHaveReachedWorker == false) {
+            failPendingRequest(throwing: requestError)
         }
-        for request in queued { request.continuation.finish(throwing: requestError) }
-        generation?.continuation.finish(throwing: requestError)
-        generation = nil
-        if case .caller(let continuation) = activeForecast?.receiver {
-            continuation.resume(throwing: requestError)
+        if !discardingWrites || !failedWhileIdle {
+            let queued = preparing.withLock { requests in
+                let queued = requests
+                requests.removeAll()
+                return queued
+            }
+            for request in queued { request.continuation.finish(throwing: requestError) }
         }
-        activeForecast = nil
-        activeEmbedding?.continuation.resume(throwing: requestError)
-        activeEmbedding = nil
-        activeAudio?.continuation.resume(throwing: requestError)
-        activeAudio = nil
+        if !waitingToReplayUnsentInference { finishInference(throwing: requestError) }
         loadedEmbedding = nil
+        loadedImageFamily = nil
         releasedRequestID = nil
-        resumeWaiters(throwing: requestError)
+        resumeWaiters(throwing: discardingWrites && failedWhileIdle ? nil : requestError)
 
         if let process {
             let timeout = shutdownTimeout
@@ -1041,13 +1287,42 @@ public actor OTWorkerEngine: WorkerLoadIdentity {
                 do { try await Task.sleep(for: timeout) } catch { return }
                 await self?.workerExitTimedOut()
             })
-            process.terminate(immediately: error.isCancellationTimeout)
+            process.terminate(immediately: error.requiresImmediateTermination)
         }
+    }
+
+    private func failPendingRequest(throwing error: any Error) {
+        if case .caller(_, let continuation) = pending?.receiver { continuation.resume(throwing: error) }
+        pending = nil
+    }
+
+    private func finishUnsentInference(throwing error: any Error) {
+        guard waitingToReplayUnsentInference else { return }
+        waitingToReplayUnsentInference = false
+        finishInference(throwing: error)
+    }
+
+    private func finishInference(throwing error: any Error) {
+        inferenceWrite = nil
+        generation?.continuation.finish(throwing: error)
+        generation = nil
+        if case .caller(let continuation) = activeForecast?.receiver {
+            continuation.resume(throwing: error)
+        }
+        activeForecast = nil
+        activeEmbedding?.continuation.resume(throwing: error)
+        activeEmbedding = nil
+        activeAudio?.continuation.resume(throwing: error)
+        activeAudio = nil
+        activeImage?.continuation.resume(throwing: error)
+        activeImage = nil
     }
 
     private func workerExitTimedOut() {
         guard !Task.isCancelled, case .waiting = exitingWorker, let terminalError else { return }
         exitingWorker = .timedOut
+        failPendingRequest(throwing: terminalError)
+        finishUnsentInference(throwing: terminalError)
         resumeWaiters(throwing: terminalError)
     }
 }

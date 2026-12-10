@@ -159,13 +159,28 @@ public struct EmbeddingParams: Sendable {
 
 public struct EmbeddingResult: Sendable {
     public let vectors: [[Float]]
-    public let base64: [String]
     public let promptTokens: Int
     public let seconds: Double
+    private let encodedVectors: [String]?
+
+    public var base64: [String] {
+        if let encodedVectors { return encodedVectors }
+        return vectors.map { vector in
+            let bits = vector.map { $0.bitPattern.littleEndian }
+            return bits.withUnsafeBytes { Data($0).base64EncodedString() }
+        }
+    }
 
     public init(vectors: [[Float]], base64: [String], promptTokens: Int, seconds: Double) {
         self.vectors = vectors
-        self.base64 = base64
+        self.encodedVectors = base64
+        self.promptTokens = promptTokens
+        self.seconds = seconds
+    }
+
+    package init(vectors: [[Float]], promptTokens: Int, seconds: Double) {
+        self.vectors = vectors
+        self.encodedVectors = nil
         self.promptTokens = promptTokens
         self.seconds = seconds
     }

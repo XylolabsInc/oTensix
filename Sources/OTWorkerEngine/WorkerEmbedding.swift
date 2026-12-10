@@ -25,42 +25,60 @@ struct WorkerEmbeddingRequest: Encodable {
     }
 }
 
-struct WorkerEmbeddingReply: Decodable, Sendable {
-    let id: String
-    let dtype: String
-    let encoding: String
-    let dimensions: Int
-    let embeddings: [String]
-    let promptTokens: Int
-    let seconds: Double
+struct WorkerEmbeddingReply: Sendable {
+    private struct Metadata: Decodable, Sendable {
+        let id: String
+        let dtype: String
+        let encoding: String
+        let dimensions: Int
+        let promptTokens: Int
+        let seconds: Double
 
-    private enum CodingKeys: String, CodingKey {
-        case id, dtype, encoding, dimensions, embeddings, promptTokens = "prompt_tokens", seconds
+        private enum CodingKeys: String, CodingKey {
+            case id, dtype, encoding, dimensions, promptTokens = "prompt_tokens", seconds
+        }
     }
 
-    func validateWire(_ payload: [UInt8]) throws {
-        let fields = try JSONFields(payload[...])
-        guard fields.integer("dimensions") == dimensions, fields.integer("prompt_tokens") == promptTokens,
-              let packed = fields["embeddings"], !packed.contains(0x5c) else {
-            throw WorkerEngineError.protocolViolation("embed_result has invalid numeric fields or escaped base64")
+    private let metadata: Metadata
+    private let embeddings: [ArraySlice<UInt8>]
+    var id: String { metadata.id }
+
+    init(_ fields: JSONFields, in payload: [UInt8]) throws {
+        guard let raw = fields["embeddings"],
+              let embeddings = try? fields.strings("embeddings", limit: EmbeddingLimits.inputs),
+              !embeddings.isEmpty else {
+            throw WorkerEngineError.protocolViolation("embed_result exceeds its wire limits or has invalid vectors")
         }
-        let vectorBytes = embeddings.reduce(0) { $0 + $1.utf8.count }
+        let vectorBytes = embeddings.reduce(0) { $0 + $1.count }
         guard payload.count - vectorBytes <= 2_048 else {
             throw WorkerEngineError.protocolViolation("embed_result metadata exceeds 2048 bytes")
         }
+        var header = Array(payload[..<raw.startIndex])
+        header += [0x5b, 0x5d]
+        header.append(contentsOf: payload[raw.endIndex...])
+        let metadataFields = try JSONFields(header[...])
+        guard String(bytes: header, encoding: .utf8) != nil else {
+            throw WorkerEngineError.protocolViolation("embed_result metadata is not UTF-8")
+        }
+        metadata = try JSONDecoder().decode(Metadata.self, from: Data(header))
+        guard metadataFields.integer("dimensions") == metadata.dimensions,
+              metadataFields.integer("prompt_tokens") == metadata.promptTokens else {
+            throw WorkerEngineError.protocolViolation("embed_result has invalid numeric fields")
+        }
+        self.embeddings = embeddings
     }
 
     func result(for request: WorkerEmbedding) throws -> EmbeddingResult {
-        guard dtype == "f32", encoding == "base64", dimensions == request.dimensions,
+        let (dimensions, promptTokens, seconds) = (metadata.dimensions, metadata.promptTokens, metadata.seconds)
+        guard metadata.dtype == "f32", metadata.encoding == "base64", dimensions == request.dimensions,
               embeddings.count == request.inputCount, seconds.isFinite, seconds >= 0,
               (request.inputCount...request.maxPromptTokens).contains(promptTokens) else {
             throw WorkerEngineError.protocolViolation("embed_result has invalid shape, format, timing, or token count")
         }
         let vectors = try embeddings.map { packed in
             let byteCount = dimensions * MemoryLayout<UInt32>.size
-            guard packed.utf8.count == ((byteCount + 2) / 3) * 4,
-                  let data = Data(base64Encoded: packed), data.count == byteCount,
-                  data.base64EncodedString() == packed else {
+            guard packed.count == ((byteCount + 2) / 3) * 4,
+                  let data = FrameCodec.decodeBase64(packed, upTo: byteCount), data.count == byteCount else {
                 throw WorkerEngineError.protocolViolation("embed_result has invalid base64 vector data")
             }
             return try data.withUnsafeBytes { bytes in
@@ -82,7 +100,7 @@ struct WorkerEmbeddingReply: Decodable, Sendable {
                 return vector
             }
         }
-        return EmbeddingResult(vectors: vectors, base64: embeddings, promptTokens: promptTokens, seconds: seconds)
+        return EmbeddingResult(vectors: vectors, promptTokens: promptTokens, seconds: seconds)
     }
 }
 

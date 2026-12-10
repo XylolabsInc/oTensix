@@ -26,6 +26,14 @@ public struct WorkerHello: Sendable, Equatable {
         }
     }
 
+    func requireImageGeneration() throws {
+        guard features.contains("image_generation") else {
+            throw ImageGenerationError.invalid(
+                "The installed worker (\(tensixRunner)) does not support image generation.", param: "model"
+            )
+        }
+    }
+
     func requireForecast() throws {
         guard features.contains("forecast") else {
             throw ForecastFeatureUnavailable(installedVersion: tensixRunner)
@@ -91,6 +99,7 @@ struct WorkerRequest: Codable, Sendable {
 enum ReplyType: String, Decodable, Sendable {
     case hello, loaded, token, done, forecastResult = "forecast_result", error, encoded, rendered, unloaded
     case embedStart = "embed_start", embedResult = "embed_result"
+    case imageProgress = "image_progress", imageResult = "image_result"
     case released, status
     case audioStart = "audio_start", transcript, speechResult = "speech_result"
 }
@@ -103,6 +112,8 @@ enum WorkerReply: Decodable, Sendable {
     case forecastResult(id: String, ForecastResult)
     case embedStart(id: String)
     case embedResult(WorkerEmbeddingReply)
+    case imageProgress(WorkerImageProgress)
+    case imageResult(WorkerImageReply)
     case audioStart(id: String)
     case transcript(id: String, TranscriptResult)
     case speechResult(id: String, SpeechResult)
@@ -122,6 +133,8 @@ enum WorkerReply: Decodable, Sendable {
         case .forecastResult: .forecastResult
         case .embedStart: .embedStart
         case .embedResult: .embedResult
+        case .imageProgress: .imageProgress
+        case .imageResult: .imageResult
         case .audioStart: .audioStart
         case .transcript: .transcript
         case .speechResult: .speechResult
@@ -142,7 +155,8 @@ enum WorkerReply: Decodable, Sendable {
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        switch try fields.decode(ReplyType.self, forKey: .type) {
+        let type = try fields.decode(ReplyType.self, forKey: .type)
+        switch type {
         case .hello:
             let proto = try fields.decode(Int.self, forKey: .proto)
             guard proto == 1 else {
@@ -226,12 +240,14 @@ enum WorkerReply: Decodable, Sendable {
             self = .error(id: id, .worker(
                 kind: kind,
                 message: message,
-                param: kind == "embed" ? try fields.decodeIfPresent(String.self, forKey: .param) : nil
+                param: kind == "embed" || kind == "image" ? try fields.decodeIfPresent(String.self, forKey: .param) : nil
             ))
         case .embedStart:
             self = .embedStart(id: try fields.decode(String.self, forKey: .id))
-        case .embedResult:
-            self = .embedResult(try WorkerEmbeddingReply(from: decoder))
+        case .imageProgress:
+            self = .imageProgress(try WorkerImageProgress(from: decoder))
+        case .embedResult, .imageResult:
+            throw WorkerEngineError.protocolViolation("\(type.rawValue) must use bounded decoding")
         case .encoded:
             self = .encoded(try fields.decode([UInt32].self, forKey: .ids))
         case .rendered:
@@ -248,15 +264,20 @@ enum WorkerReply: Decodable, Sendable {
     func validatePayload(_ bytes: [UInt8]) throws -> Self {
         switch self {
         case .loaded(var info):
-            if let fields = try? JSONFields(bytes[...]), let raw = fields["embedding"] {
+            if ImageModelFamily(rawValue: info.family) != nil {
+                let fields = try JSONFields(bytes[...])
+                guard fields.integer("max_seq") == info.maxSeq else {
+                    throw WorkerEngineError.protocolViolation("loaded has a non-integer image encoder max_seq")
+                }
+            } else if let fields = try? JSONFields(bytes[...]), let raw = fields["embedding"] {
                 info.embedding = try? EmbeddingMetadata(raw)
                 if info.embedding != nil, fields.integer("max_seq") != info.maxSeq {
                     throw WorkerEngineError.protocolViolation("loaded has a non-integer embedding max_seq")
                 }
             }
             return .loaded(info)
-        case .embedResult(let result):
-            try result.validateWire(bytes)
+        case .imageProgress(let progress):
+            try progress.validateWire(bytes)
         case .embedStart, .error(id: .some, _):
             _ = try JSONFields(bytes[...])
         default:

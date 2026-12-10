@@ -44,6 +44,7 @@ public struct Server: Sendable {
         router.get("/v1/models/**") { request, _ in try await openAIModel(request) }
         router.post("/v1/completions") { request, context in try await generation(.completions, request, context) }
         router.post("/v1/chat/completions") { request, context in try await generation(.chatCompletions, request, context) }
+        router.post("/v1/images/generations") { request, context in try await generateImage(request, context: context) }
         router.post("/v1/audio/transcriptions") { request, context in try await transcription(request, context: context) }
         router.post("/v1/audio/speech") { request, context in try await speech(request, context: context) }
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+import OTEngine
 
 public struct ModelStore: Sendable {
     public let home: URL
@@ -33,7 +34,7 @@ public struct ModelStore: Sendable {
         progress: @Sendable (PullProgress) -> Void = { _ in }
     ) async throws -> StoredModel {
         try await withStoreLock(in: blobs.partial, exclusive: true) {
-            try recoverInstalls(in: home)
+            try await withInstallLock {}
             let requested = try resolve(name, variant: variant)
             var knownBlobs: [String: String] = [:]
             var referenced: Set<String> = []
@@ -51,7 +52,17 @@ public struct ModelStore: Sendable {
             do {
                 commit = try await hub.commit(for: requested.repo)
                 let tree = try await hub.tree(repo: requested.repo, commit: commit)
-                let layout = try ExportLayout(tree: tree, variant: requested.variant)
+                let layout = try await ExportLayout(tree: tree, variant: requested.variant) { config in
+                    try config.validate()
+                    try checkMetadataSize(config.contentSize, label: config.path)
+                    let file = try await blobs.fetch(
+                        .init(path: config.path, source: config), hub: hub, repo: requested.repo, commit: commit,
+                        knownSHA256: knownBlobs[config.oid], progress: { _ in }
+                    )
+                    knownBlobs[file.gitOID] = file.sha256
+                    let data = try readBoundedData(at: blobs.url(for: file.sha256), size: file.size, label: config.path)
+                    return StoredModel.exportModelType(in: data).flatMap(ImageModelFamily.init(rawValue:)) != nil
+                }
                 if let folder = layout.folder, !isPathComponent(folder) {
                     throw StoreError("Invalid export folder '\(folder)'.")
                 }
@@ -69,13 +80,15 @@ public struct ModelStore: Sendable {
                 throw error
             }
             try await hub.shutdown()
-            return try install(commit: commit, files: files, as: selected)
+            return try await withInstallLock {
+                try install(commit: commit, files: files, as: selected)
+            }
         }
     }
 
     public func list() async throws -> [StoredModel] {
         try await withStoreLock(in: blobs.partial, exclusive: true) {
-            try recoverInstalls(in: home)
+            try await withInstallLock {}
             return try manifestEntries().map { try readManifest($0, at: $1) }.sorted {
                 if $0.manifest.pulledAt == $1.manifest.pulledAt { return $0.name < $1.name }
                 return $0.manifest.pulledAt > $1.manifest.pulledAt
@@ -87,7 +100,7 @@ public struct ModelStore: Sendable {
         _ name: String, selectTemplate: @Sendable (String?, Data?) throws -> String?
     ) async throws -> ModelDetails {
         try await withStoreLock(in: blobs.partial, exclusive: true) {
-            try recoverInstalls(in: home)
+            try await withInstallLock {}
             let stored = try installedName(for: name)
             let model = try readManifest(stored, at: manifestURL(stored))
             return try ModelDetails(model: model, blobs: blobs, selectTemplate: selectTemplate)
@@ -110,22 +123,58 @@ public struct ModelStore: Sendable {
             }
             if let result { return result }
             try await withStoreLock(in: blobs.partial, exclusive: true) {
-                try recoverInstalls(in: home)
+                try await withInstallLock {}
             }
+        }
+    }
+
+    package func withImageModel<T: Sendable>(
+        _ name: String, _ body: @Sendable (StoredModel) throws -> T
+    ) async throws -> T {
+        try await withInstallLock {
+            let installed = try installedName(for: name)
+            return try body(readManifest(installed, at: manifestURL(installed)))
+        }
+    }
+
+    package func validateImageInstall(_ name: String, installID: String) async throws {
+        try await withInstallLock {
+            // The scheduler has a canonical name. A missing root must not resolve to a sibling.
+            let installed = try resolve(name)
+            let manifest = manifestURL(installed)
+            guard try attributesIfPresent(manifest) != nil,
+                  try attributesIfPresent(modelURL(installed)) != nil else {
+                throw ModelLookupError.notFound("Model '\(name)' is not installed.")
+            }
+            let current = try readManifest(installed, at: manifest)
+            guard current.installID == installID else {
+                throw ModelLookupError.invalid("Model '\(name)' changed during the request. Submit the request again.")
+            }
+        }
+    }
+
+    // Pulls serialize blob downloads with the store lock. Only local install changes and
+    // recovery take this lock, so image identity reads can run during those downloads.
+    private func withInstallLock<T>(_ body: () throws -> T) async throws -> T {
+        try await withStoreLock(in: blobs.partial, exclusive: true, named: ".installs.lock") {
+            try recoverInstalls(in: home)
+            return try body()
         }
     }
 
     @discardableResult
     public func remove(_ name: String) async throws -> String {
         try await withStoreLock(in: blobs.partial, exclusive: true) {
-            try recoverInstalls(in: home)
+            try await withInstallLock {}
             let removed = try installedName(for: name, onInvalid: { _, _ in })
             var referenced: Set<String> = []
             let unreadable = try visitManifests(excluding: removed) { manifest in
                 referenced.formUnion(manifest.files.map(\.sha256))
             }
-            try replaceModelDirectory(modelURL(removed), with: nil) {
-                try FileManager.default.removeItem(at: manifestURL(removed))
+            try await withInstallLock {
+                try replaceModelDirectory(modelURL(removed), with: nil) {
+                    try FileManager.default.removeItem(at: manifestURL(removed))
+                }
             }
             if !unreadable { collectGarbageWarning(referenced: referenced) }
             return removed.canonical

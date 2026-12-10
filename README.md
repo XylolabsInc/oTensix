@@ -46,6 +46,8 @@ or result (followed by its `error` reply). For audio requests with `notify_start
 precede `audio_start`. The worker can send `{"type":"status","detail":"..."}` between `load` and `loaded`.
 The worker remains available for another `load` after a release. Both values are single lines of at most 200 characters;
 control characters are removed. The server sends no reply to either frame.
+An image request that exceeds the PNG output limit after `start` uses a terminal `internal` error
+with `reason: "reply_too_large"` to tell oTensix the model can stay loaded.
 
 ## Quick start
 
@@ -88,6 +90,7 @@ otensix run qwen3:1.7b "Why is the sky blue?" --max-new 4 --engine native
 `otensix serve` answers Ollama-style `/api` and OpenAI-style `/v1` requests. Decoding is greedy.
 
 Use `otensix embed MODEL TEXT...`, `POST /api/embed`, or `POST /v1/embeddings` with a text embedding export.
+Use `otensix image MODEL PROMPT --out FILE.png` or `POST /v1/images/generations` with an image generation export.
 
 ```sh
 curl http://127.0.0.1:11435/v1/chat/completions \

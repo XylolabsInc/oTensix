@@ -35,6 +35,7 @@ let package = Package(
         .target(
             name: "OTStore",
             dependencies: [
+                "OTEngine",
                 .product(name: "AsyncHTTPClient", package: "async-http-client"),
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "Logging", package: "swift-log"),
@@ -50,11 +51,12 @@ let package = Package(
         ),
         // The Engine protocol both engines implement.
         .target(name: "OTEngine"),
+        .systemLibrary(name: "CZlib"),
         // Path A: the tensix-runner worker process, framing, cancel, health.
         .target(
             name: "OTWorkerEngine",
             dependencies: [
-                "OTEngine",
+                "OTEngine", "CZlib",
                 .product(name: "Subprocess", package: "swift-subprocess"),
                 .product(name: "Logging", package: "swift-log"),
             ]

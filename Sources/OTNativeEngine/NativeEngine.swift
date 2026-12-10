@@ -47,6 +47,9 @@ public final class NativeEngine: Engine {
 
     public func load(_ model: ModelRef, _ options: LoadOptions) async throws -> LoadInfo {
         if let feature = options.requiresAudio { throw AudioFeatureUnavailable(feature) }
+        if options.imageFamily != nil {
+            throw ImageGenerationError.invalid("Image generation requires the worker engine.", param: "model")
+        }
         let cancelled = Atomic(false)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -79,6 +82,9 @@ public final class NativeEngine: Engine {
                             throw EmbeddingError("Embeddings require the worker engine.", param: "model")
                         }
                         let config = try ExportConfiguration(at: directory.appendingPathComponent("config.json"))
+                        guard !config.isImageGeneration else {
+                            throw ImageGenerationError.invalid("Image generation requires the worker engine.", param: "model")
+                        }
                         guard !config.isQwen3VL else {
                             throw ExportError("Qwen3-VL requires the worker engine. Use --engine worker.")
                         }

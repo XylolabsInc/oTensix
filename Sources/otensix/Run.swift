@@ -52,7 +52,11 @@ struct Run: AsyncParsableCommand {
     func run() async throws {
         let store = ModelStore()
         let model = try await installedRunModel(name, in: store)
-        switch model.exportModelType ?? "" {
+        let modelType = model.exportModelType
+        if modelType.flatMap(ImageModelFamily.init(rawValue:)) != nil {
+            throw RunError("\(escapeControls(name)) is an image generation model; use `otensix image`")
+        }
+        switch modelType ?? "" {
         case "whisper":
             throw RunError("\(escapeControls(name)) is a Whisper model; use `otensix transcribe`")
         case "qwen3_tts":

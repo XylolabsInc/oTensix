@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Xylolabs
 import Foundation
+import OTEngine
 
 enum FrameError: Error, CustomStringConvertible {
     case tooLarge(Int)
@@ -36,6 +37,35 @@ enum FrameCodec {
         result.append(UInt8(truncatingIfNeeded: count >> 24))
         result.append(contentsOf: json)
         return result
+    }
+
+    static func decodeBase64(_ bytes: ArraySlice<UInt8>, upTo limit: Int) -> Data? {
+        guard bytes.count >= 4, bytes.count.isMultiple(of: 4) else { return nil }
+        let padding = bytes.suffix(2).reversed().prefix { $0 == 0x3d }.count
+        let byteCount = bytes.count / 4 * 3 - padding
+        guard byteCount <= limit else { return nil }
+        if padding > 0 {
+            let last = bytes[bytes.endIndex - padding - 1]
+            guard let value = sextet(last), value.isMultiple(of: 1 << (2 * padding)) else { return nil }
+        }
+        return bytes.withUnsafeBufferPointer { buffer in
+            guard let start = buffer.baseAddress else { return nil }
+            let encoded = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: start), count: buffer.count,
+                               deallocator: .none)
+            guard let data = Data(base64Encoded: encoded), data.count == byteCount else { return nil }
+            return data
+        }
+    }
+
+    private static func sextet(_ byte: UInt8) -> Int? {
+        switch byte {
+        case 65...90: Int(byte - 65)
+        case 97...122: Int(byte - 97) + 26
+        case 48...57: Int(byte - 48) + 52
+        case 43: 62
+        case 47: 63
+        default: nil
+        }
     }
 }
 
@@ -82,13 +112,26 @@ struct FrameDecoder {
                 }) {
                     frames.append(.token(token.0, token.1))
                 } else {
-                    let data = Data(payload)
-                    guard String(data: data, encoding: .utf8) != nil else {
-                        throw FrameError.invalidJSON("reply is not UTF-8")
-                    }
                     do {
-                        let reply = try jsonDecoder.decode(WorkerReply.self, from: data)
-                        frames.append(.reply(try reply.validatePayload(payload)))
+                        let fields = try JSONFields(payload[...], selecting: ["type", "png_b64", "embeddings"])
+                        let type = if let rawType = fields["type"], rawType.count <= 2 + 6 * "image_result".count {
+                            try fields.decode(String.self, "type")
+                        } else {
+                            nil as String?
+                        }
+                        switch type {
+                        case "image_result":
+                            frames.append(.reply(.imageResult(try WorkerImageReply(fields["png_b64"], in: payload))))
+                        case "embed_result":
+                            frames.append(.reply(.embedResult(try WorkerEmbeddingReply(fields, in: payload))))
+                        default:
+                            let data = Data(payload)
+                            guard String(data: data, encoding: .utf8) != nil else {
+                                throw FrameError.invalidJSON("reply is not UTF-8")
+                            }
+                            let reply = try jsonDecoder.decode(WorkerReply.self, from: data)
+                            frames.append(.reply(try reply.validatePayload(payload)))
+                        }
                     } catch let error as DecodingError {
                         switch error {
                         case .keyNotFound(let key, _):
@@ -102,11 +145,13 @@ struct FrameDecoder {
                         }
                     } catch let error as WorkerEngineError {
                         throw error
+                    } catch let error as FrameError {
+                        throw error
                     } catch {
                         throw FrameError.invalidJSON("invalid reply fields")
                     }
                 }
-                payload.removeAll(keepingCapacity: true)
+                payload.removeAll(keepingCapacity: length <= 4096)
                 self.length = nil
             }
         }

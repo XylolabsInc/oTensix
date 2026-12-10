@@ -13,19 +13,70 @@ struct ExportLayout {
     let folder: String?
     let files: [File]
 
-    init(tree: [HubFile], variant: String?) throws {
+    init(tree: [HubFile], variant: String?, isImageConfig: (HubFile) async throws -> Bool) async throws {
         let paths = Set(tree.map(\.path))
         let topLevel = Set(paths.compactMap { path -> String? in
             guard let slash = path.firstIndex(of: "/"), slash != path.startIndex else { return nil }
             return String(path[..<slash])
         })
         let declared = Set(topLevel.filter { paths.contains($0 + "/quant4.json") })
-        let folders = declared.union(topLevel.filter { Self.hasWeights(in: paths, prefix: $0 + "/") })
+        var folders = declared.union(topLevel.filter { Self.hasWeights(in: paths, prefix: $0 + "/") })
         let rootDeclared = paths.contains("quant4.json")
         let rootWeights = Self.hasWeights(in: paths, prefix: "")
+        let rootByDefault = rootDeclared || (declared.isEmpty && rootWeights)
+        let requested = normalizedVariant(variant)
+
+        enum ConfigKind { case image, other, unavailable }
+
+        func probe(_ config: HubFile) async throws -> ConfigKind {
+            do {
+                return try await isImageConfig(config) ? .image : .other
+            } catch {
+                try Task.checkCancellation()
+                return .unavailable
+            }
+        }
+
+        let rootKind: ConfigKind
+        if let config = tree.first(where: { $0.path == "config.json" }) {
+            if requested == nil, rootByDefault {
+                rootKind = try await isImageConfig(config) ? .image : .other
+            } else {
+                rootKind = try await probe(config)
+            }
+        } else {
+            rootKind = .other
+        }
+
+        if rootKind == .image {
+            // An image bundle owns its components, including those with their own weights.
+            folders.removeAll()
+        } else {
+            if rootKind == .unavailable {
+                // A config plus weights can also describe an image component.
+                folders = declared
+            }
+            if let requested {
+                if !folders.contains(requested), isPathComponent(requested),
+                   let config = tree.first(where: { $0.path == requested + "/config.json" }),
+                   try await isImageConfig(config) {
+                    folders.insert(requested)
+                }
+            } else {
+                // Discover nested image bundles even when the default is already the root.
+                // Their component files must be excluded from the root export.
+                for config in tree {
+                    if !rootByDefault, folders.count > 1 { break }
+                    let parts = config.path.split(separator: "/", omittingEmptySubsequences: false)
+                    guard parts.count == 2, parts[1] == "config.json", isPathComponent(String(parts[0])),
+                          !folders.contains(String(parts[0])) else { continue }
+                    if try await probe(config) == .image { folders.insert(String(parts[0])) }
+                }
+            }
+        }
         folder = try Self.selectFolder(
-            variant: variant, folders: folders, rootExists: rootDeclared || rootWeights,
-            rootByDefault: rootDeclared || (declared.isEmpty && rootWeights)
+            variant: variant, folders: folders, rootExists: rootKind == .image || rootDeclared || rootWeights,
+            rootByDefault: rootKind == .image || rootByDefault
         )
         let prefix = folder.map { $0 + "/" } ?? ""
         var selectedPaths: Set<String> = []

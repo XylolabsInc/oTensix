@@ -461,6 +461,37 @@ def check_reload_limit(directory):
             require(events.count("load") == 3, f"expected initial load and two reloads: {events}")
 
 
+def check_committed_reload_limit(directory, path, index):
+    with serve(directory, f"stream-limit-{index}", "release_always") as (_, port, worker_log, _, _):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        deadline = time.monotonic() + 15
+        try:
+            before(deadline, lambda: connection.request(
+                "POST", path, json.dumps(body_for(path)), {"Content-Type": "application/json"}))
+            response = before(deadline, connection.getresponse)
+            require(response.status == 200, f"reload notices did not commit the stream: {response.status}")
+            lines = [line for line in before(deadline, response.read).splitlines() if line]
+            if path.startswith("/api/"):
+                chunks = [json.loads(line) for line in lines]
+                require(len(chunks) == 3, f"expected two reload notices and one terminal error: {chunks}")
+                require(all(chunk["status"] == "reloading" and chunk["done"] is False for chunk in chunks[:2]),
+                        f"invalid reload notices: {chunks}")
+                terminal = chunks[-1]
+                require(set(terminal) == {"error"} and "reload limit of 2" in terminal["error"],
+                        f"wrong NDJSON terminal: {terminal}")
+            else:
+                notice = f": reloading {MODEL}".encode()
+                require(len(lines) == 4 and lines[:2] == [notice, notice] and lines[-1] == b"data: [DONE]",
+                        f"expected two SSE notices, one error event, and [DONE]: {lines}")
+                require(lines[2].startswith(b"data: "), f"wrong SSE terminal: {lines[2]}")
+                error = json.loads(lines[2][6:])["error"]
+                require(error["type"] == "server_error" and error["code"] == "model_released"
+                        and "reload limit of 2" in error["message"], f"wrong SSE error: {error}")
+        finally:
+            connection.close()
+        require(worker_log.read_text().splitlines().count("load") == 3, "stream exceeded its reload budget")
+
+
 def check_before_first_result(directory, mode, forecast):
     name = f"{mode}-{'forecast' if forecast else 'generate'}"
     with serve(directory, name, mode) as (_, port, worker_log, server_log, gate):
@@ -550,8 +581,9 @@ def check_controlled_interleavings(directory):
         require(parts, f"missing {target} build objects in {build}")
         objects.extend(map(str, parts))
     executable = directory / "release-interleavings"
+    package_identity = stub.parent.parent.name.lower()
     commands = [
-        ["swiftc", "-parse-as-library", "-package-name", "otensix", "-I", str(modules),
+        ["swiftc", "-parse-as-library", "-package-name", package_identity, "-I", str(modules),
          "-module-cache-path", str(directory / "swift-module-cache"),
          str(stub.parent / "release_interleavings.swift"), *objects, "-o", str(executable)],
         [str(executable)],
@@ -803,6 +835,7 @@ with tempfile.TemporaryDirectory(prefix="release-") as temporary:
         install_stub_export(directory / "home", name)
     for index, path in enumerate(("/api/generate", "/api/chat", "/v1/completions", "/v1/chat/completions")):
         check_stream(directory, path, index)
+        check_committed_reload_limit(directory, path, index)
     check_exit(directory)
     check_clearing(directory)
     check_protocol_errors(directory)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Crypto
 import Foundation
+import OTEngine
 
 public struct Manifest: Codable, Sendable {
     public struct File: Codable, Sendable {
@@ -67,11 +68,16 @@ public struct StoredModel: Sendable {
 
     package var exportModelType: String? {
         let url = directory.appendingPathComponent("config.json")
-        guard let data = try? Data(contentsOf: url),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
-        }
-        return object["model_type"] as? String
+        return (try? Data(contentsOf: url)).flatMap(Self.exportModelType(in:))
+    }
+
+    package var imageFamily: ImageModelFamily? {
+        exportModelType.flatMap(ImageModelFamily.init(rawValue:))
+    }
+
+    static func exportModelType(in data: Data) -> String? {
+        let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return object?["model_type"] as? String
     }
 }
 

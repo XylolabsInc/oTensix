@@ -74,6 +74,8 @@ struct APIError: LocalizedError {
             self = error
         case let error as ImageFeatureUnavailable:
             self = .badRequest(error.localizedDescription, param: "images")
+        case ImageGenerationError.invalid(let message, let param):
+            self = .badRequest(message, param: param)
         case let error as ForecastFeatureUnavailable:
             self = .badRequest(error.localizedDescription, param: "model")
         case let error as EmbeddingError:

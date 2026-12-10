@@ -9,11 +9,13 @@ fi
 
 test_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 exec python3 - "$1" "$test_dir/stub_worker.py" <<'PY'
+from contextlib import suppress
 import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
@@ -70,9 +72,11 @@ def run_case(binary, stub, directory, case):
 
     worker_log = directory / f"worker-{case}.log"
     server_log = directory / f"serve-{case}.log"
+    worker = directory / f"stub-{case}.py"
+    worker.symlink_to(stub)
     env = dict(os.environ, OTENSIX_HOME=str(directory / "home"), OTENSIX_STUB_LOG=str(worker_log),
                OTENSIX_STUB_IGNORE_EXIT="0" if case == "a" else "1",
-               OTENSIX_WORKER_COMMAND=f"{sys.executable} {stub}")
+               OTENSIX_WORKER_COMMAND=f"{sys.executable} {worker}")
     with server_log.open("wb") as output:
         server = subprocess.Popen([binary, "serve", "--host", f"127.0.0.1:{port}"],
                                   stdout=output, stderr=subprocess.STDOUT, env=env, start_new_session=True)
@@ -141,16 +145,31 @@ def run_case(binary, stub, directory, case):
             print(worker_log.read_text(), file=sys.stderr)
         raise
     finally:
-        if server.poll() is None:
-            server.kill()
-            server.wait()
-        if not passed and worker_log.exists():
-            for line in worker_log.read_text().splitlines():
-                if line.startswith("pid "):
+        blocked = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
+        try:
+            try:
+                if server.poll() is None:
+                    os.killpg(server.pid, signal.SIGKILL)
+                server.wait(timeout=5)
+            finally:
+                if not passed:
+                    pids = set()
+                    if worker_log.exists():
+                        pids.update(int(line.split()[1]) for line in worker_log.read_text().splitlines()
+                                    if line.startswith("pid "))
                     try:
-                        os.killpg(int(line.split()[1]), signal.SIGKILL)
-                    except ProcessLookupError:
+                        discovery = subprocess.run(["pgrep", "-f", re.escape(str(worker))], text=True,
+                                                   capture_output=True, timeout=3)
+                        pids.update(map(int, discovery.stdout.splitlines()))
+                    except (OSError, subprocess.TimeoutExpired):
                         pass
+                    for pid in pids:
+                        with suppress(ProcessLookupError):
+                            if os.getpgid(pid) == pid:
+                                os.killpg(pid, signal.SIGKILL)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 binary = Path(sys.argv[1]).resolve(strict=True)

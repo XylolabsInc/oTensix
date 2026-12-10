@@ -6,9 +6,11 @@ import Glibc
 import Darwin
 #endif
 
-func withStoreLock<T>(in folder: URL, exclusive: Bool, _ body: () async throws -> T) async throws -> T {
+func withStoreLock<T>(
+    in folder: URL, exclusive: Bool, named name: String = ".lock", _ body: () async throws -> T
+) async throws -> T {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let lock = folder.appendingPathComponent(".lock")
+    let lock = folder.appendingPathComponent(name)
     let fd = open(lock.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o666)
     guard fd >= 0 else { throw fileError("open store lock", lock) }
     defer { _ = close(fd) }
@@ -92,11 +94,15 @@ func syncDirectoryTree(_ directory: URL) throws {
     try syncDirectory(directory)
 }
 
-func readBoundedData(at url: URL, size: Int64, label: String) throws -> Data {
+func checkMetadataSize(_ size: Int64, label: String) throws {
     let limit: Int64 = 64 * 1024 * 1024
     guard size >= 0, size <= limit else {
         throw StoreError("\(label) exceeds the 64 MiB metadata limit.")
     }
+}
+
+func readBoundedData(at url: URL, size: Int64, label: String) throws -> Data {
+    try checkMetadataSize(size, label: label)
     let handle = try FileHandle(forReadingFrom: url)
     defer { try? handle.close() }
     var data = Data()

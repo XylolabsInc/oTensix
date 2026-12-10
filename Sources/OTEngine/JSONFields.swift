@@ -9,14 +9,25 @@ package struct JSONFields {
     private let fields: [String: ArraySlice<UInt8>]
 
     package init(_ bytes: ArraySlice<UInt8>) throws {
+        try self.init(bytes, selecting: nil)
+    }
+
+    package init(_ bytes: ArraySlice<UInt8>, selecting keys: Set<String>?) throws {
         var scanner = Scanner(bytes)
+        // Selected protocol keys are ASCII. Even a Unicode escape uses at most six bytes per character.
+        let maxKeyBytes = keys.map { 2 + 6 * ($0.map(\.utf8.count).max() ?? 0) }
+        let decoder = JSONDecoder()
         guard scanner.consume(0x7b) else { throw InvalidObject.syntax }
         var fields: [String: ArraySlice<UInt8>] = [:]
         if !scanner.consume(0x7d) {
             repeat {
-                let key = try JSONDecoder().decode(String.self, from: Data(scanner.string()))
-                guard scanner.consume(0x3a), fields[key] == nil else { throw InvalidObject.syntax }
-                fields[key] = try scanner.value()
+                let rawKey = try scanner.string()
+                guard scanner.consume(0x3a) else { throw InvalidObject.syntax }
+                let value = try scanner.value()
+                if let maxKeyBytes, rawKey.count > maxKeyBytes { continue }
+                let key = try decoder.decode(String.self, from: Data(rawKey))
+                if let keys, !keys.contains(key) { continue }
+                guard fields.updateValue(value, forKey: key) == nil else { throw InvalidObject.syntax }
             } while scanner.consume(0x2c)
             guard scanner.consume(0x7d) else { throw InvalidObject.syntax }
         }
@@ -39,6 +50,22 @@ package struct JSONFields {
         guard !digits.isEmpty, digits.count == 1 || digits.first != 0x30,
               digits.allSatisfy({ (0x30...0x39).contains($0) }) else { return nil }
         return Int(String(decoding: bytes, as: UTF8.self))
+    }
+
+    package func strings(_ key: String, limit: Int) throws -> [ArraySlice<UInt8>] {
+        guard let bytes = self[key] else { throw InvalidObject.syntax }
+        var scanner = Scanner(bytes)
+        guard scanner.consume(0x5b) else { throw InvalidObject.syntax }
+        var values: [ArraySlice<UInt8>] = []
+        if !scanner.consume(0x5d) {
+            repeat {
+                guard values.count < limit else { throw InvalidObject.syntax }
+                values.append(try scanner.string().dropFirst().dropLast())
+            } while scanner.consume(0x2c)
+            guard scanner.consume(0x5d) else { throw InvalidObject.syntax }
+        }
+        guard scanner.byte == nil else { throw InvalidObject.syntax }
+        return values
     }
 
     private struct Scanner {

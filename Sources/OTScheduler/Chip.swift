@@ -20,7 +20,7 @@ actor Chip {
         let trace: Bool
         let traceMB: Int
         let kernels: Bool
-        let isForecast: Bool
+        var workerResultModel: WorkerResultModel?
         var embedding: (metadata: EmbeddingMetadata, installID: String)?
         var audioInstallID: String?
         var expiresAt: Date?
@@ -51,12 +51,26 @@ actor Chip {
 
     private typealias PendingForecast = PendingResult<PreparedForecast, ForecastResult>
     private typealias PendingEmbedding = PendingResult<PreparedEmbedding, SchedulerEmbeddingResult>
+    private typealias PendingImage = PendingResult<PreparedImage, SchedulerImageResult>
     private typealias EmbeddingPreparation = (model: ModelRef, contextLimit: Int, reloads: Int, loadDuration: Duration)
+
+    private enum WorkerResultModel: Equatable {
+        case forecast
+        case image(ImageModelFamily, installID: String)
+
+        func loadOptions(deviceID: Int) -> LoadOptions {
+            switch self {
+            case .forecast: LoadOptions(maxSeq: ForecastLimits.maxSeriesLength, deviceID: deviceID, requiresForecast: true)
+            case .image(let family, _): family.loadOptions(deviceID: deviceID)
+            }
+        }
+    }
 
     private enum Work {
         case request(Pending)
         case forecast(PendingForecast)
         case embed(PendingEmbedding)
+        case image(PendingImage)
         case audio(PendingAudio)
         case unload(String, CheckedContinuation<Void, any Error>)
     }
@@ -71,6 +85,8 @@ actor Chip {
         var embedding: Task<EmbeddingResult, any Error>?
         var embeddingPreparation: Task<EmbeddingPreparation, any Error>?
         var audio: Task<SchedulerAudioResult, any Error>?
+        var image: Task<ImageGenerationResult, any Error>?
+        var imageDispatched = false
         var audioDispatched = false
     }
 
@@ -102,6 +118,8 @@ actor Chip {
     private var timerID: UUID?
     private var expiryRetry: (index: Int, deadline: ContinuousClock.Instant)?
 
+    private var imageResultInFlight = false
+
     private enum EngineClose { case graceful, forced, exitUnconfirmed }
 
     init(
@@ -126,7 +144,7 @@ actor Chip {
             broken: broken,
             queued: queue.reduce(0) { count, work in
                 switch work {
-                case .request, .forecast, .embed, .audio: return count + 1
+                case .request, .forecast, .embed, .audio, .image: return count + 1
                 case .unload: return count
                 }
             }
@@ -165,7 +183,7 @@ actor Chip {
         queue.append(.request(Pending(
             id: requestID, request: request, continuation: continuation, cancellation: cancellation
         )))
-        if active != nil { updatePositions() }
+        if active != nil || queue.count > 1 { updatePositions() }
         startNext()
         return stream
     }
@@ -176,6 +194,10 @@ actor Chip {
 
     func enqueueEmbedding(_ request: PreparedEmbedding) -> AsyncThrowingStream<SchedulerEmbeddingResult, any Error> {
         enqueueResult(request, as: Work.embed)
+    }
+
+    func enqueueImage(_ request: PreparedImage) -> AsyncThrowingStream<SchedulerImageResult, any Error> {
+        enqueueResult(request, as: Work.image)
     }
 
     func enqueueAudio(
@@ -224,11 +246,12 @@ actor Chip {
         let entry = work(PendingResult(id: requestID, request: request, continuation: continuation,
                                        cancellation: cancellation))
         queue.append(entry)
-        if active != nil {
+        startNext()
+        if active?.id != requestID {
             if case .embed = entry { logger.info("Embedding queued on chip \(id).") }
+            if case .image = entry { logger.info("Image generation queued on chip \(id).") }
             updatePositions()
         }
-        startNext()
         return stream
     }
 
@@ -259,6 +282,7 @@ actor Chip {
             case .request(let pending): pending.continuation.finish(throwing: error)
             case .forecast(let pending): pending.continuation.finish(throwing: error)
             case .embed(let pending): pending.continuation.finish(throwing: error)
+            case .image(let pending): pending.continuation.finish(throwing: error)
             case .audio(let pending): pending.continuation.resume(throwing: error)
             case .unload(let model, let continuation):
                 if let error = unloadError(model, on: error) {
@@ -292,6 +316,7 @@ actor Chip {
         active?.embeddingPreparation?.cancel()
         active?.embedding?.cancel()
         active?.audio?.cancel()
+        active?.image?.cancel()
     }
 
     func forceShutdown() async {
@@ -313,6 +338,7 @@ actor Chip {
             case .request(let pending): return pending.id == requestID
             case .forecast(let pending): return pending.id == requestID
             case .embed(let pending): return pending.id == requestID
+            case .image(let pending): return pending.id == requestID
             case .audio(let pending): return pending.id == requestID
             case .unload: return false
             }
@@ -324,10 +350,14 @@ actor Chip {
             if case .embed(let pending) = removed {
                 pending.continuation.finish(throwing: CancellationError())
             }
+            if case .image(let pending) = removed {
+                pending.continuation.finish(throwing: CancellationError())
+            }
             if case .audio(let pending) = removed {
                 pending.continuation.resume(throwing: CancellationError())
             }
             updatePositions()
+            startNext()
             return
         }
         guard active?.id == requestID else { return }
@@ -337,11 +367,13 @@ actor Chip {
         active?.embeddingPreparation?.cancel()
         active?.embedding?.cancel()
         active?.audio?.cancel()
+        active?.image?.cancel()
     }
 
     private func startNext() {
         guard active == nil, queueError == nil else { return }
-        while !queue.isEmpty {
+        while let first = queue.first {
+            if imageResultInFlight, case .image = first { return }
             cancelTimer()
             let work = queue.removeFirst()
             switch work {
@@ -360,6 +392,12 @@ actor Chip {
                     continue
                 }
                 active = Active(id: pending.id, model: pending.request.request.model)
+            case .image(let pending):
+                if pending.cancellation.isCanceled {
+                    pending.continuation.finish(throwing: CancellationError())
+                    continue
+                }
+                active = Active(id: pending.id, model: pending.request.request.model.reference)
             case .audio(let pending):
                 if pending.cancellation.isCanceled {
                     pending.continuation.resume(throwing: CancellationError())
@@ -377,6 +415,8 @@ actor Chip {
                 active?.task = Task { await runForecast(pending) }
             case .embed(let pending):
                 active?.task = Task { await runEmbedding(pending) }
+            case .image(let pending):
+                active?.task = Task { await runImage(pending) }
             case .audio(let pending):
                 active?.task = Task { await runAudio(pending) }
             case .unload(let model, let continuation):
@@ -398,7 +438,7 @@ actor Chip {
                     pending.continuation.yield(.queued(position: position))
                     queue[index] = .request(pending)
                 }
-            case .forecast, .embed, .audio:
+            case .forecast, .embed, .audio, .image:
                 position += 1
             case .unload:
                 continue
@@ -495,7 +535,10 @@ actor Chip {
         var reloads = 0
         do {
             while true {
-                try await prepareForecast(pending, reloads: &reloads)
+                try await prepareWorkerResult(
+                    pending.request.request.model, kind: .forecast, lifetime: pending.request.lifetime,
+                    cancellation: pending.cancellation, reloads: &reloads
+                )
                 guard !shutdownRequested.isCanceled, active?.canceled == false, !pending.cancellation.isCanceled else {
                     throw CancellationError()
                 }
@@ -540,6 +583,81 @@ actor Chip {
             pending.continuation.finish()
         } else {
             pending.continuation.finish(throwing: CancellationError())
+        }
+    }
+
+    private func runImage(_ pending: PendingImage) async {
+        defer {
+            active = nil
+            startNext()
+        }
+        let request = pending.request.request
+        let kind = WorkerResultModel.image(request.family, installID: request.installID)
+        let work = Task { try await executeImage(pending, kind: kind) }
+        active?.image = work
+        var result = await work.result
+        active?.image = nil
+
+        if !shutdownRequested.isCanceled, active?.imageDispatched == true,
+           resident?.model.reference == request.model.reference, resident?.workerResultModel == kind {
+            let lifetime = pending.request.lifetime
+            setLifetime(lifetime)
+            if case .failure(let error) = result, !(error is CancellationError), !(error is ImageGenerationError) {
+                await shutDownBrokenResident()
+            } else if case .seconds(0) = lifetime {
+                do { try await unloadResident(acceptRelease: true) } catch {
+                    delayExpiry()
+                    if case .success = result { result = .failure(error) }
+                }
+            }
+        }
+        if shutdownRequested.isCanceled {
+            pending.continuation.finish(throwing: SchedulerError.cancelledByShutdown)
+        } else {
+            switch result {
+            case .success(let image):
+                imageResultInFlight = true
+                pending.continuation.yield(SchedulerImageResult(image) { [weak self] in
+                    Task { await self?.releaseImageResult() }
+                })
+                pending.continuation.finish()
+            case .failure(let error):
+                pending.continuation.finish(throwing: error)
+            }
+        }
+    }
+
+    private func releaseImageResult() {
+        imageResultInFlight = false
+        startNext()
+    }
+
+    private func executeImage(_ pending: PendingImage, kind: WorkerResultModel) async throws -> ImageGenerationResult {
+        let request = pending.request.request
+        var reloads = 0
+        while true {
+            guard !shutdownRequested.isCanceled, active?.canceled == false, !pending.cancellation.isCanceled else {
+                throw CancellationError()
+            }
+            try await prepareWorkerResult(
+                request.model, kind: kind, lifetime: pending.request.lifetime,
+                cancellation: pending.cancellation, validateInstall: request.validateInstall, reloads: &reloads
+            )
+            try Task.checkCancellation()
+            guard !shutdownRequested.isCanceled, active?.canceled == false, !pending.cancellation.isCanceled else {
+                throw CancellationError()
+            }
+            guard let engine else {
+                if released?.reference == request.model.reference { continue }
+                throw CancellationError()
+            }
+            active?.imageDispatched = true
+            do {
+                return try await engine.generateImage(request.params)
+            } catch {
+                if !pending.cancellation.isCanceled, retryAfterRelease(error, model: request.model.reference) { continue }
+                throw error
+            }
         }
     }
 
@@ -700,7 +818,7 @@ actor Chip {
             }
             workerProcess = info.workerProcess
             resident = Resident(model: job.model, maxSeq: info.maxSeq, trace: false, traceMB: 0, kernels: false,
-                                isForecast: false, audioInstallID: job.installID)
+                                audioInstallID: job.installID)
             applyDeferredNotice()
             if resident != nil {
                 setLifetime(pending.request.lifetime)
@@ -873,7 +991,7 @@ actor Chip {
             guard !shutdownRequested.isCanceled else { throw CancellationError() }
             workerProcess = info.workerProcess
             resident = Resident(model: model, maxSeq: info.maxSeq, trace: false, traceMB: 0, kernels: false,
-                                isForecast: false, embedding: current ? (metadata, installID) : nil)
+                                embedding: current ? (metadata, installID) : nil)
             endLoad()
             applyDeferredNotice()
             if !current {
@@ -905,7 +1023,7 @@ actor Chip {
         if let resident,
            resident.model.reference != request.model.reference || resident.maxSeq < prepared.maxSeq
             || resident.trace != request.trace || resident.traceMB != request.traceMB
-            || resident.kernels != request.kernels || resident.isForecast || resident.embedding != nil
+            || resident.kernels != request.kernels || resident.workerResultModel != nil || resident.embedding != nil
             || resident.audioInstallID != nil {
             do {
                 try await unloadResident()
@@ -945,7 +1063,7 @@ actor Chip {
             workerProcess = info.workerProcess
             resident = Resident(
                 model: request.model, maxSeq: info.maxSeq, trace: request.trace,
-                traceMB: request.traceMB, kernels: request.kernels, isForecast: false
+                traceMB: request.traceMB, kernels: request.kernels
             )
             endLoad()
             applyDeferredNotice()
@@ -957,51 +1075,68 @@ actor Chip {
         setLifetime(prepared.lifetime)
     }
 
-    private func prepareForecast(_ pending: PendingForecast, reloads: inout Int) async throws {
-        let prepared = pending.request
-        let request = prepared.request
+    private func prepareWorkerResult(
+        _ model: SchedulerModel, kind: WorkerResultModel, lifetime: Lifetime,
+        cancellation: CancellationFlag, validateInstall: (@Sendable () async throws -> Void)? = nil,
+        reloads: inout Int
+    ) async throws {
         if let failedLoad { throw failedLoad.error }
-        if let resident, resident.model.reference != request.model.reference || !resident.isForecast {
+        if let validateInstall {
             do {
-                try await unloadResident()
+                try await validateInstall()
             } catch {
-                await shutDownBrokenResident()
+                try checkImagePreparationCancellation(cancellation)
+                if resident?.model.reference == model.reference, resident?.workerResultModel == kind {
+                    await shutDownBrokenResident()
+                }
                 throw error
             }
+            try checkImagePreparationCancellation(cancellation)
         }
-        if shutdownRequested.isCanceled || active?.canceled == true || pending.cancellation.isCanceled { return }
+        if let resident, resident.model.reference != model.reference || resident.workerResultModel != kind {
+            try await unloadIncompatibleResident()
+        }
+        if shutdownRequested.isCanceled || active?.canceled == true || cancellation.isCanceled { return }
         while resident == nil {
-            let engine = await engineForLoad(request.model.reference)
-            guard !shutdownRequested.isCanceled, active?.canceled == false, !pending.cancellation.isCanceled else { return }
-            let options = LoadOptions(
-                maxSeq: ForecastLimits.maxSeriesLength, trace: false, traceMB: 0,
-                deviceID: id, kernels: false, requiresForecast: true
-            )
+            let engine = await engineForLoad(model.reference)
+            guard !shutdownRequested.isCanceled, active?.canceled == false, !cancellation.isCanceled else { return }
+            if let validateInstall {
+                try await validateInstall()
+                try checkImagePreparationCancellation(cancellation)
+            }
+            let options = kind.loadOptions(deviceID: id)
             let info: LoadInfo
             let loadEngineID = engineID
             let previousRelease = released
-            try beginLoad(request.model.reference, continuation: nil, reloads: &reloads)
+            try beginLoad(model.reference, continuation: nil, reloads: &reloads)
             do {
-                info = try await load(request.model.reference, options: options, on: engine)
+                info = try await loadWorkerResult(model.reference, options: options, on: engine, validateInstall: validateInstall)
             } catch {
                 endLoad()
-                if retryInterruptedReload(error, previous: previousRelease, model: request.model.reference) { continue }
-                await cleanUpFailedLoad(request.model.reference, engine: engine, engineID: loadEngineID, loadError: error)
+                if retryInterruptedReload(error, previous: previousRelease, model: model.reference) { continue }
+                await cleanUpFailedLoad(model.reference, engine: engine, engineID: loadEngineID, loadError: error)
                 throw error
             }
             guard !shutdownRequested.isCanceled else { return }
             workerProcess = info.workerProcess
             resident = Resident(
-                model: request.model, maxSeq: info.maxSeq, trace: false,
-                traceMB: 0, kernels: false, isForecast: true
+                model: model, maxSeq: info.maxSeq, trace: false,
+                traceMB: 0, kernels: false, workerResultModel: kind
             )
             endLoad()
             applyDeferredNotice()
             if resident == nil { continue }
-            setLifetime(prepared.lifetime)
+            setLifetime(lifetime)
         }
-        resident?.model = request.model
-        setLifetime(prepared.lifetime)
+        resident?.model = model
+        setLifetime(lifetime)
+    }
+
+    private func checkImagePreparationCancellation(_ cancellation: CancellationFlag) throws {
+        try Task.checkCancellation()
+        guard !shutdownRequested.isCanceled, active?.canceled == false, !cancellation.isCanceled else {
+            throw CancellationError()
+        }
     }
 
     private func retryInterruptedReload(
@@ -1063,6 +1198,11 @@ actor Chip {
             }
         } catch {
             guard !shutdownRequested.isCanceled else { return }
+            if error is EngineUnloadExitUnconfirmed {
+                closeEngine(.exitUnconfirmed)
+                failedLoad = nil
+                return
+            }
             if Task.isCancelled {
                 await shutDownBrokenResident()
                 failedLoad = nil
@@ -1096,7 +1236,9 @@ actor Chip {
         failedLoad = nil
     }
 
-    private func unloadResident(retryImmediately: Bool = true, explicit: Bool = false) async throws {
+    private func unloadResident(
+        retryImmediately: Bool = true, explicit: Bool = false, acceptRelease: Bool = false
+    ) async throws {
         guard !shutdownRequested.isCanceled else { throw SchedulerError.cancelledByShutdown }
         guard resident != nil, let engine else { return }
         unloading = resident?.model.reference
@@ -1119,12 +1261,32 @@ actor Chip {
         do {
             try await engine.unload()
         } catch {
-            // A timeout may have killed the worker while this unload was waiting.
-            guard !shutdownRequested.isCanceled, retryImmediately, (try? await engine.unload()) != nil else {
+            // The exit notice proves the device is free. The defer applies the release record.
+            if try unloadConfirmed(after: error, acceptRelease: acceptRelease) { return }
+            guard !shutdownRequested.isCanceled, retryImmediately else { throw error }
+            do {
+                try await engine.unload()
+            } catch let retryError {
+                if try unloadConfirmed(after: retryError, acceptRelease: acceptRelease) { return }
                 throw error
             }
         }
         unloaded = true
+    }
+
+    private func unloadConfirmed(after error: any Error, acceptRelease: Bool) throws -> Bool {
+        if error is EngineUnloadExitUnconfirmed {
+            closeEngine(.exitUnconfirmed)
+            throw SchedulerError.workerExitUnconfirmed(id)
+        }
+        return deferredNotices.contains { notice in
+            guard notice.workerProcess == workerProcess else { return false }
+            switch notice {
+            case .exited: return true
+            case .released: return acceptRelease
+            case .status: return false
+            }
+        }
     }
 
     private func shutDownBrokenResident() async {
@@ -1177,6 +1339,7 @@ actor Chip {
         failQueuedWork(.workerExitUnconfirmed(id))
         let task = Task { [weak self] in
             await engine.shutdown()
+            if let worker = engine as? any WorkerLoadIdentity, await !worker.hasConfirmedExit { return }
             await self?.didCloseEngine(closingID)
         }
         closingEngines[closingID] = (engine, task)
@@ -1203,6 +1366,27 @@ actor Chip {
     private func load(_ model: ModelRef, options: LoadOptions, on engine: any Engine) async throws -> LoadInfo {
         dispatchedModel = model
         return try await engine.load(model, options)
+    }
+
+    private func loadWorkerResult(
+        _ model: ModelRef, options: LoadOptions, on engine: any Engine,
+        validateInstall: (@Sendable () async throws -> Void)?
+    ) async throws -> LoadInfo {
+        let info: LoadInfo
+        do {
+            info = try await load(model, options: options, on: engine)
+        } catch {
+            if let validateInstall {
+                try Task.checkCancellation()
+                try await validateInstall()
+            }
+            throw error
+        }
+        if let validateInstall {
+            try Task.checkCancellation()
+            try await validateInstall()
+        }
+        return info
     }
 
     private func beginLoad(

@@ -20,6 +20,8 @@ final class RunInterrupts: @unchecked Sendable {
     private let exiting = Atomic<Bool>(false)
     private var active = false
     private var interrupted = false
+    private var committed = false
+    private var stagingPath: String?
     private var stoppingAfterInterrupt = false
     private var cancellation: Task<Void, Never>?
     private var cancelTask: (@Sendable () -> Void)?
@@ -91,12 +93,40 @@ final class RunInterrupts: @unchecked Sendable {
         return wasInterrupted
     }
 
+    func commit(_ data: Data, to destination: URL) throws {
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(".otensix-image-\(UUID())")
+        let path = staging.path
+        let output = try lock.withLock {
+            guard !interrupted, !isTerminating else { throw CancellationError() }
+            let fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666)
+            guard fd >= 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: path])
+            }
+            stagingPath = path
+            return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        }
+        defer {
+            _ = unlink(path)
+            lock.withLock { stagingPath = nil }
+        }
+        try output.write(contentsOf: data)
+        try output.close()
+        try lock.withLock {
+            guard !interrupted, !isTerminating else { throw CancellationError() }
+            guard rename(path, destination.path) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: destination.path])
+            }
+            committed = true
+        }
+    }
+
     private func receive() {
-        enum Action { case none, shutdown, kill }
+        enum Action { case none, shutdown, kill(stagingPath: String?) }
         let action: Action = lock.withLock {
-            if isTerminating || stoppingAfterInterrupt { return .kill }
+            if committed { return .none }
+            if isTerminating || stoppingAfterInterrupt { return .kill(stagingPath: stagingPath) }
             if active {
-                if interrupted { return .kill }
+                if interrupted { return .kill(stagingPath: stagingPath) }
                 interrupted = true
                 if let cancelTask {
                     cancelTask()
@@ -117,7 +147,8 @@ final class RunInterrupts: @unchecked Sendable {
                 // Interactive readLine can hold a stdio lock while exit tries to flush it.
                 _exit(130)
             }
-        case .kill:
+        case .kill(let stagingPath):
+            if let stagingPath { _ = unlink(stagingPath) }
             killWorker()
             _exit(130)
         }

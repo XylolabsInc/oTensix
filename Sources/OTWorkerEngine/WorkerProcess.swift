@@ -13,16 +13,22 @@ struct WorkerProcess: Sendable {
         let code: Int
     }
 
+    enum Exit: Sendable {
+        case reaped(ExitStatus)
+        case notSpawned(String)
+        case unconfirmed(String)
+    }
+
     enum Event: Sendable {
-        case frame(IncomingFrame)
+        case frames([IncomingFrame], followedBy: WorkerEngineError?)
         case stderr(String)
         case stdoutDrained
         case pipeClosed(String?)
         case protocolError(WorkerEngineError)
-        case exited(Result<ExitStatus, any Error>)
+        case exited(Exit)
     }
 
-    private(set) var input: AsyncStream<[UInt8]>.Continuation?
+    private(set) var input: WorkerInput?
     let task: Task<Void, Never>
     private let processGroup: WorkerProcessGroup
 
@@ -30,19 +36,19 @@ struct WorkerProcess: Sendable {
         target: WorkerTarget, isolateProcessGroup: Bool, processGroup: WorkerProcessGroup,
         event: @escaping @Sendable (Event) async -> Void
     ) {
-        let (input, inputContinuation) = AsyncStream<[UInt8]>.makeStream()
-        self.input = inputContinuation
+        let input = WorkerInput()
+        self.input = input
         self.processGroup = processGroup
         task = Task.detached {
             await Self.run(
-                target: target, isolateProcessGroup: isolateProcessGroup, input: input,
-                processGroup: processGroup, event: event
+                target: target, isolateProcessGroup: isolateProcessGroup,
+                input: input, processGroup: processGroup, event: event
             )
         }
     }
 
-    mutating func closeInput() {
-        input?.finish()
+    mutating func closeInput(abort: Bool = false) {
+        if abort { input?.abort() } else { input?.finish() }
         input = nil
     }
 
@@ -68,7 +74,7 @@ struct WorkerProcess: Sendable {
     private static func run(
         target: WorkerTarget,
         isolateProcessGroup: Bool,
-        input: AsyncStream<[UInt8]>,
+        input: WorkerInput,
         processGroup: WorkerProcessGroup,
         event: @escaping @Sendable (Event) async -> Void
     ) async {
@@ -78,7 +84,7 @@ struct WorkerProcess: Sendable {
         if isolateProcessGroup { options.processGroupID = 0 }
         let teardown: [TeardownStep] = [.gracefulShutDown(allowedDurationToNextStep: .seconds(5))]
         options.teardownSequence = teardown
-        let exit: Result<ExitStatus, any Error>
+        let exit: Exit
         do {
             let result = try await Subprocess.run(
                 executable,
@@ -98,19 +104,26 @@ struct WorkerProcess: Sendable {
                         do {
                             for try await buffer in execution.standardOutput {
                                 try Task.checkCancellation()
-                                try buffer.withUnsafeBytes { try decoder.append($0) }
-                                for frame in decoder.frames {
-                                    try Task.checkCancellation()
-                                    await event(.frame(frame))
+                                do {
+                                    try buffer.withUnsafeBytes { try decoder.append($0) }
+                                } catch {
+                                    // A terminal result in this read still belongs to the caller. Close
+                                    // writes first so it cannot start another operation on this process.
+                                    input.abort()
+                                    let failure = error as? WorkerEngineError ?? .protocolViolation(String(describing: error))
+                                    await event(.frames(decoder.frames, followedBy: failure))
+                                    return
                                 }
-                                decoder.clearFrames()
+                                if !decoder.frames.isEmpty {
+                                    await event(.frames(decoder.frames, followedBy: nil))
+                                    decoder.clearFrames()
+                                }
                             }
                             try Task.checkCancellation()
                             try decoder.finish()
                             await event(.stdoutDrained)
-                        } catch let error as WorkerEngineError {
-                            await event(.protocolError(error))
                         } catch let error as FrameError {
+                            input.abort()
                             await event(.protocolError(.protocolViolation(error.description)))
                         } catch {
                             await event(.pipeClosed(Task.isCancelled ? nil : "failed to read worker stdout: \(error)"))
@@ -134,9 +147,10 @@ struct WorkerProcess: Sendable {
                     }
                     group.addTask {
                         do {
-                            for await frame in input {
+                            for await command in input.stream {
                                 try Task.checkCancellation()
-                                _ = try await execution.standardInputWriter.write(frame)
+                                guard input.beginWriting(command) else { break }
+                                _ = try await execution.standardInputWriter.write(command.frame)
                             }
                         } catch {
                             if !Task.isCancelled { await event(.pipeClosed("failed to write to worker: \(error)")) }
@@ -153,10 +167,14 @@ struct WorkerProcess: Sendable {
             case .exited(let status): code = Int(status)
             case .signaled(let signal): code = 128 + Int(signal)
             }
-            exit = .success(ExitStatus(description: String(describing: result.terminationStatus), code: code))
+            exit = .reaped(ExitStatus(description: String(describing: result.terminationStatus), code: code))
+        } catch let error as SubprocessError where error.code == .executableNotFound || error.code == .failedToChangeWorkingDirectory {
+            exit = .notSpawned(String(describing: error))
         } catch {
-            exit = .failure(error)
+            // Subprocess can throw after spawning, even before entering its body.
+            exit = .unconfirmed(String(describing: error))
         }
+        input.abort()
         processGroup.finishLaunch()
         await event(.exited(exit))
     }

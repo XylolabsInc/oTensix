@@ -9,7 +9,7 @@ struct Otensix: AsyncParsableCommand {
         abstract: "Manage Tensix model exports.",
         subcommands: [
             Setup.self, Pull.self, List.self, Show.self, Remove.self, Run.self, Forecast.self, Embed.self,
-            Transcribe.self, Speak.self, Serve.self, PS.self, Stop.self,
+            Image.self, Transcribe.self, Speak.self, Serve.self, PS.self, Stop.self,
         ]
     )
 

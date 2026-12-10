@@ -524,6 +524,10 @@ def check_frames(fixture):
         response(fixture, OPENAI, body(model="hf.co/embed/frame-limit"))
         response(fixture, OPENAI, body("@metadata-limit"))
         response(fixture, OPENAI, body("@within-tolerance"))
+        response(fixture, OPENAI, body("@too-many-vectors"), 500)
+        require("embed_result exceeds its wire limits" in fixture.server_log.read_text() and not fixture.state()["models"],
+                "oversized vector list did not fail wire validation")
+        response(fixture, OPENAI, body())
         for fault in (
             "too-large-frame", "truncated", "missing-start", "start-twice", "bad-start-id", "bad-result-id",
             "bad-error-id", "missing-param", "bad-encoding", "bad-dtype", "bad-width", "float-width", "wrong-bytes",

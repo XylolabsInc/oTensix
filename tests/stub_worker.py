@@ -9,6 +9,7 @@ import signal
 import struct
 import sys
 import time
+import zlib
 
 
 def send_bytes(frame):
@@ -26,9 +27,9 @@ def send_together(*replies):
     sys.stdout.buffer.flush()
 
 
-def wait_gate():
+def wait_gate(suffix=""):
     deadline = time.monotonic() + 30
-    while not os.path.exists(os.environ["OTENSIX_STUB_GATE"]):
+    while not os.path.exists(os.environ["OTENSIX_STUB_GATE"] + suffix):
         if time.monotonic() >= deadline:
             raise RuntimeError("stub gate timed out")
         time.sleep(0.02)
@@ -37,7 +38,7 @@ def wait_gate():
 FRAME_LIMIT = 16 * 1024 * 1024
 
 
-def read_embed_request(deadline):
+def read_request(deadline):
     def read_exact(size):
         data = bytearray()
         while len(data) < size:
@@ -148,7 +149,7 @@ class EmbedStub:
             if time.monotonic() >= deadline:
                 raise TimeoutError("embedding gate deadline")
             if select.select([0], [], [], 0.02)[0]:
-                command = read_embed_request(deadline)
+                command = read_request(deadline)
                 assert command == {"type": "cancel", "id": ident}, command
                 self.note("embed-cancel", command)
                 if action != "@cancel-hang":
@@ -270,6 +271,8 @@ class EmbedStub:
             packed[0] = packed[0][:-2] + alphabet[alphabet.index(packed[0][-2]) + 1] + "="
         if action == "@bad-vector-count":
             packed.pop()
+        if action == "@too-many-vectors":
+            packed *= 65
         reply = dict(type="embed_result", id=ident, dtype="f32", encoding="base64", dimensions=width,
                      embeddings=packed, prompt_tokens=tokens, seconds=0)
         faults = {"@bad-result-id": ("id", "r" * 129), "@bad-dtype": ("dtype", "float"),
@@ -299,6 +302,285 @@ class EmbedStub:
         return action == "@idle-exit"
 
 
+def png_chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def image_png(width, height, size=None, *, compressed=None):
+    header = struct.pack(">2I5B", width, height, 8, 2, 0, 0, 0)
+    pixels = zlib.compress((b"\x00" + b"\xff\x00\x00" * width) * height) if compressed is None else compressed
+    prefix = b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", header) + png_chunk(b"IDAT", pixels)
+    end = png_chunk(b"IEND", b"")
+    if size is not None:
+        prefix += png_chunk(b"npAd", bytes(size - len(prefix) - len(end) - 12))
+    return prefix + end
+
+
+def indexed_png(width, height, *, interlaced, bad_index):
+    passes = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+              (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)) if interlaced else ((0, 0, 1, 1),)
+    filtered = bytearray()
+    for x, y, dx, dy in passes:
+        stride = (len(range(x, width, dx)) + 3) // 4
+        previous = bytes(stride)
+        for row, _ in enumerate(range(y, height, dy)):
+            pixels = bytearray([0xAA]) * stride  # Four palette indices of 2 per byte.
+            if bad_index and row == 4:
+                pixels[1] = 0xAB
+            filter_type = row % 5
+            filtered.append(filter_type)
+            for i, pixel in enumerate(pixels):
+                a = pixels[i - 1] if i else 0
+                b = previous[i]
+                c = previous[i - 1] if i else 0
+                p = a + b - c
+                predictor = [0, a, b, (a + b) // 2, min((a, b, c), key=lambda value: abs(p - value))]
+                filtered.append((pixel - predictor[filter_type]) % 256)
+            previous = pixels
+    header = struct.pack(">IIBBBBB", width, height, 2, 3, 0, 0, int(interlaced))
+    return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", header) + png_chunk(b"PLTE", bytes(range(9)))
+            + png_chunk(b"IDAT", zlib.compress(filtered)) + png_chunk(b"IEND", b""))
+
+
+class ImageStub:
+    families = {"z_image_turbo": 0, "flux2_klein_4b": 1}
+
+    def __init__(self, log, mode):
+        self.log = log
+        self.mode = mode
+        self.once = Path(os.environ["OTENSIX_STUB_ONCE"])
+        self.family = None
+
+    def note(self, name, value):
+        print(name, json.dumps(value, separators=(",", ":")), file=self.log)
+
+    def load(self, request, reply):
+        self.note("image-load", request)
+        directory = Path(request["dir"])
+        config = json.loads((directory / "config.json").read_text())
+        self.family = config["model_type"]
+        if self.family in self.families:
+            assert request["max_seq"] == 512 and request["trace"] is False and request["kernels"] is False, request
+            reply.update(family=self.family, max_seq=57)
+        if self.mode == "image-reload-status" and self.once.exists():
+            send(type="status", detail="waiting\x00 for device\n")
+            self.note("image-load-gated", None)
+            wait_gate()
+        if self.mode == "image-gated-load":
+            self.note("image-load-gated", None)
+            wait_gate()
+            try:
+                (directory / config["test_weights"]).read_bytes()
+            except FileNotFoundError:
+                send(type="error", kind="load", msg="could not open test weights")
+                self.family = None
+                return False
+        if self.mode == "image-frame-limit":
+            frame = json.dumps(reply).encode()
+            send_bytes(frame + b" " * (FRAME_LIMIT - len(frame)))
+        elif self.mode == "image-load-bad-family":
+            send(**(reply | {"family": "qwen3"}))
+        else:
+            send(**reply)
+        return True
+
+    def cancel(self, ident):
+        cancel = read_request(time.monotonic() + 20)
+        assert cancel == {"type": "cancel", "id": ident}, cancel
+        self.note("image-cancel", ident)
+
+    def run(self, request):
+        self.note("image-frame", request)
+        assert set(request) == {"type", "id", "prompt", "negative_prompt", "width", "height", "steps", "guidance", "seed", "n"}
+        ident = request["id"]
+        assert type(ident) is str and 1 <= len(ident.encode()) <= 128
+        prompt = request["prompt"]
+        assert type(prompt) is str and prompt.strip() and len(prompt) <= 32000
+        width, height, steps, seed, n = (request[key] for key in ("width", "height", "steps", "seed", "n"))
+        assert all(type(value) is int for value in (width, height, steps, seed, n))
+        assert all(256 <= side <= 1536 and side % 32 == 0 for side in (width, height))
+        assert width * height <= 1572864 and 2 <= steps <= 100 and 0 <= seed <= 4294967295 and n == 1
+        assert self.family in self.families and type(request["guidance"]) in (int, float)
+        assert request["negative_prompt"] is None and request["guidance"] == self.families[self.family]
+
+        def error(kind, msg, **fields):
+            send(type="error", id=ident, kind=kind, msg=msg, **fields)
+            self.note("image-terminal", {"id": ident, "kind": kind})
+
+        if prompt in ("@shape", "@prompt-limit"):
+            param = "size" if prompt == "@shape" else "prompt"
+            error("image", "export rejected " + param, param=param)
+            return False
+        if prompt == "@wrong-error-id":
+            send(type="error", id=ident + "-unknown", kind="image", msg="wrong id", param="size")
+            return False
+        if prompt == "@oversize-before-start":
+            error("internal", "PNG exceeds 8 MiB", reason="reply_too_large")
+            return False
+        if prompt == "@exit-to-hello" and not self.once.exists():
+            self.once.touch()
+            return True
+        if prompt == "@release-burst" and not self.once.exists():
+            self.once.touch()
+            self.family = None
+            send_together(dict(type="released", reason="released before image start"),
+                          dict(type="error", id=ident, kind="state", msg="model released"))
+            self.note("image-release-burst", ident)
+            return False
+        if prompt in ("@release-gated", "@release-no-ack", "@release-closed") and not self.once.exists():
+            self.once.touch()
+            if prompt == "@release-closed":
+                self.note("image-before-release", ident)
+                wait_gate()
+            send(type="released", reason="released before image start")
+            self.family = None
+            self.note("image-release-gated", ident)
+            if prompt == "@release-closed":
+                error("state", "model released")
+                with open(os.devnull, "wb") as sink:
+                    os.dup2(sink.fileno(), sys.stdout.fileno())
+                if not select.select([sys.stdin], [], [], 15)[0] or os.read(sys.stdin.fileno(), 1) != b"":
+                    raise RuntimeError("engine did not close input after stdout closed")
+                self.note("image-input-closed", ident)
+                wait_gate(".exit")
+                return True
+            wait_gate()
+            if prompt == "@release-gated":
+                error("state", "model released")
+            return False
+        if prompt in ("@release-once", "@exit-once", "@always-release", "@always-exit", "@release-without-error"):
+            if prompt.startswith("@always-") or not self.once.exists():
+                self.once.touch()
+                if prompt in ("@exit-once", "@always-exit"):
+                    return True
+                send(type="released", reason="released before image start")
+                self.family = None
+                if prompt == "@release-without-error":
+                    return True
+                error("state", "model released")
+                return False
+        if prompt == "@truncated-before-start":
+            sys.stdout.buffer.write(struct.pack("<I", 90) + b'{"type":"image_pro')
+            sys.stdout.buffer.flush()
+            return True
+        if prompt == "@queued-cancel":
+            self.cancel(ident)
+            error("cancel", "canceled before start")
+            return False
+        if prompt == "@over-frame":
+            sys.stdout.buffer.write(struct.pack("<I", FRAME_LIMIT + 1))
+            sys.stdout.buffer.flush()
+            return False
+
+        start = dict(type="image_progress", id=ident, stage="start", completed=0, total=steps - 1)
+        denoise = start | {"stage": "denoise", "completed": 1}
+        if prompt == "@wrong-progress-id":
+            send(**(start | {"id": ident + "-unknown"}))
+            return False
+        if prompt == "@denoise-first":
+            send(**denoise)
+            return False
+        if prompt == "@bool-progress":
+            send(**(start | {"completed": False}))
+            return False
+        if prompt != "@result-first":
+            send(**start)
+            self.note("image-start", ident)
+        if prompt == "@exit-start":
+            return True
+        if prompt == "@release-start":
+            send(type="released", reason="released after image start")
+            return False
+        if prompt == "@status-outside":
+            send(type="status", detail="not loading")
+            return False
+        if prompt == "@duplicate-start":
+            send(**start)
+            return False
+        if prompt == "@bad-total":
+            send(**(denoise | {"total": steps + 1}))
+            return False
+        if prompt == "@bad-order":
+            send_together(denoise | {"completed": 2}, denoise)
+            return False
+        if prompt in ("@cancel", "@ignore-cancel"):
+            self.cancel(ident)
+            if prompt == "@ignore-cancel":
+                wait_gate()
+            error("cancel", "canceled after start")
+            return False
+        if prompt == "@png-too-large":
+            error("internal", "PNG exceeds 8 MiB", reason="reply_too_large")
+            return False
+        if prompt == "@oversize-unmarked":
+            self.family = None
+            error("internal", "PNG exceeds 8 MiB")
+            return False
+        if prompt in ("@internal", "@oom"):
+            self.family = None
+            error(prompt[1:], "planned execution failure")
+            return False
+        if prompt in ("@gated", "@gated-png-limit", "@result-bad-tail"):
+            send(**denoise)
+            self.note("image-gated", ident)
+            wait_gate()
+
+        size = {"@png-limit": 8388608, "@gated-png-limit": 8388608, "@png-over": 8388609}.get(prompt)
+        png = image_png(width, height, size, compressed=b"not a zlib stream" if prompt == "@bad-deflate" else None)
+        if prompt == "@result-bad-tail":
+            png = image_png(width, height, compressed=zlib.compress(bytes((1 + width * 3) * height)))
+        if prompt.startswith("@indexed-"):
+            png = indexed_png(width, height, interlaced=prompt != "@indexed-bad-row", bad_index=prompt != "@indexed-valid")
+        if prompt == "@png-wrong-size":
+            png = image_png(width + 32, height)
+        if prompt == "@truncated-png":
+            png = png[:-12]
+        if prompt == "@bad-crc":
+            png = png[:-1] + bytes([png[-1] ^ 1])
+        result = dict(type="image_result", id=ident, format="png", width=width, height=height, seed=seed,
+                      png_b64=base64.b64encode(png).decode(), seconds=0)
+        changes = {"@bad-base64": {"png_b64": "%%%%"}, "@wrong-width": {"width": width + 32},
+                   "@wrong-seed": {"seed": seed ^ 1}, "@bool-seed": {"seed": True}, "@bad-seconds": {"seconds": -1},
+                   "@wrong-result-id": {"id": ident + "-unknown"}, "@bad-format": {"format": "jpeg"}}
+        result.update(changes.get(prompt, {}))
+        if prompt == "@noncanonical-base64":
+            # The PNG limit has one padding byte. Set an unused low bit of the final base64 symbol.
+            packed = base64.b64encode(image_png(width, height, 4097)).decode()
+            alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+            assert packed.endswith("=") and not packed.endswith("==")
+            result["png_b64"] = packed[:-2] + alphabet[alphabet.index(packed[-2]) ^ 1] + "="
+        if prompt == "@over-base64":
+            result["png_b64"] = "A" * 11_184_816
+        if prompt == "@committed-cancel":
+            self.note("image-committed", ident)
+            self.cancel(ident)
+        if prompt in ("@metadata-limit", "@metadata-over", "@escaped-base64", "@duplicate-id-field"):
+            frame = json.dumps(result).encode()
+            if prompt.startswith("@metadata-"):
+                cap = 2048 if prompt == "@metadata-limit" else 2049
+                frame += b" " * (cap - (len(frame) - len(result["png_b64"])))
+            elif prompt == "@escaped-base64":
+                frame = frame.replace(b'"iVBOR', b'"\\u0069VBOR', 1)
+            else:
+                frame = frame[:-1] + b',"id":' + json.dumps(ident).encode() + b'}'
+            send_bytes(frame)
+        elif prompt == "@duplicate-terminal":
+            send_together(result, result)
+        elif prompt == "@result-bad-tail":
+            encoded = json.dumps(result, separators=(",", ":")).encode()
+            burst = struct.pack("<I", len(encoded)) + encoded + struct.pack("<I", FRAME_LIMIT + 1)
+            assert len(burst) <= os.fpathconf(sys.stdout.fileno(), "PC_PIPE_BUF")
+            written = os.write(sys.stdout.fileno(), burst)
+            assert written == len(burst)
+        else:
+            send(**result)
+        self.note("image-terminal", {"id": ident, "kind": "result"})
+        if prompt == "@idle-release":
+            send(type="released", reason="stub idle image release")
+            self.family = None
+        return prompt == "@idle-exit"
+
+
 def main():
     if sys.argv[1:] == ["--check"]:
         if path := os.environ.get("OTENSIX_STUB_CHECK_LOG"):
@@ -321,9 +603,10 @@ def main():
     with open(os.environ["OTENSIX_STUB_LOG"], "a", buffering=1) as log:
         print(f"pid {os.getpid()}", file=log)
         embed = EmbedStub(log) if embedding_tests else None
+        image = ImageStub(log, mode) if mode.startswith("image") else None
         while True:
-            if embed:
-                request = read_embed_request(time.monotonic() + 90)
+            if embed or image:
+                request = read_request(time.monotonic() + 90)
                 if request is None:
                     break
             else:
@@ -335,12 +618,20 @@ def main():
             kind = request["type"]
             print(kind, file=log)
             if kind == "hello":
+                if image and mode == "image-hello-exit" and image.once.exists():
+                    marker = image.once.with_name("hello-exited")
+                    if not marker.exists():
+                        marker.touch()
+                        print("hello-exited", file=log)
+                        return
                 if delay := os.environ.get("OTENSIX_STUB_HELLO_DELAY"):
                     time.sleep(float(delay))
                 features = (["forecast"] if mode in ("release_always", "release_before_reply", "exit_before_result",
                                                     "release_then_exit", "forecast_exit_wait", "reload_exit_wait") else [])
                 if embed:
                     features = ["forecast", "image"] if mode == "embed-old" else ["forecast", "image", "embed"]
+                if image:
+                    features = ["forecast", "image"] if mode == "image-old" else ["forecast", "image", "image_generation"]
                 send(type="hello", proto=1, tensix_runner="stub", ttnn="stub", device=device, features=features)
             elif kind == "load":
                 loads += 1
@@ -361,6 +652,8 @@ def main():
                 if embed:
                     embed.load(request, loaded_reply, model)
                     loaded = True
+                elif image:
+                    loaded = image.load(request, loaded_reply)
                 elif mode == "release_always":
                     send_together(loaded_reply, dict(type="released", reason="released at load handoff"))
                     loaded = False
@@ -373,6 +666,20 @@ def main():
                     send(**loaded_reply)
                     loaded = True
             elif kind == "unload":
+                if image and mode in ("image-hang-unload", "image-exit-unload") and not image.once.exists():
+                    image.once.touch()
+                    print("unload-gated", file=log)
+                    wait_gate()
+                    return
+                if mode == "image-released-unload":
+                    if loaded:
+                        send_together(dict(type="released", reason="released before image unload"),
+                                      dict(type="error", kind="state", msg="model not loaded"))
+                    else:
+                        send(type="error", kind="state", msg="model not loaded")
+                    loaded = False
+                    image.family = None
+                    continue
                 if mode == "unload_release_fail":
                     send(type="error", kind="unload", msg="planned unload failure")
                     continue
@@ -380,10 +687,15 @@ def main():
                 loaded = False
                 if embed:
                     embed.metadata = None
+                if image:
+                    image.family = None
                 if mode == "exit_on_unload":
                     return
             elif kind == "embed" and embed:
                 if embed.run(request):
+                    return
+            elif kind == "image_generate" and image:
+                if image.run(request):
                     return
             elif kind == "forecast":
                 if mode in ("release_before_reply", "exit_before_result", "release_then_exit") and not os.path.exists(os.environ["OTENSIX_STUB_ONCE"]):
@@ -491,6 +803,9 @@ def main():
                     return
                 elif mode == "bad_status":
                     send(type="status", detail="unexpected")
+            elif kind == "cancel":
+                # In-flight operations read their own cancel. An idle cancel has an unknown or finished ID.
+                continue
             elif kind == "exit":
                 if not ignore_exit:
                     return

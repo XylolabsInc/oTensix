@@ -54,6 +54,40 @@ public struct SchedulerForecastRequest: Sendable {
     }
 }
 
+package struct SchedulerImageRequest: Sendable {
+    let model: SchedulerModel
+    let family: ImageModelFamily
+    let installID: String
+    let params: ImageGenerationParams
+    let keepAlive: KeepAlive
+    let validateInstall: @Sendable () async throws -> Void
+
+    package init(
+        model: SchedulerModel, family: ImageModelFamily, installID: String,
+        params: ImageGenerationParams, keepAlive: KeepAlive,
+        validateInstall: @escaping @Sendable () async throws -> Void
+    ) {
+        self.model = model
+        self.family = family
+        self.installID = installID
+        self.params = params
+        self.keepAlive = keepAlive
+        self.validateInstall = validateInstall
+    }
+}
+
+package final class SchedulerImageResult: Sendable {
+    package let image: ImageGenerationResult
+    private let didRelease: @Sendable () -> Void
+
+    init(_ image: ImageGenerationResult, didRelease: @escaping @Sendable () -> Void) {
+        self.image = image
+        self.didRelease = didRelease
+    }
+
+    deinit { didRelease() }
+}
+
 public enum SchedulerEvent: Sendable, Equatable {
     /// Positions start at one and can change when another queued request is canceled.
     case queued(position: Int)
@@ -207,6 +241,22 @@ public actor Scheduler {
         return result
     }
 
+    package func generateImage(_ request: SchedulerImageRequest) async throws -> SchedulerImageResult {
+        guard !isShuttingDown else { throw SchedulerError.shuttingDown }
+        let prepared = PreparedImage(request: request, lifetime: try request.keepAlive.parse())
+        let stream: AsyncThrowingStream<SchedulerImageResult, any Error>
+        await acquireRouting()
+        do {
+            defer { releaseRouting() }
+            guard !isShuttingDown else { throw SchedulerError.shuttingDown }
+            guard let chip = await pickChip(for: request.model.reference) else { throw CancellationError() }
+            stream = await chip.enqueueImage(prepared)
+        }
+        var iterator = stream.makeAsyncIterator()
+        guard let result = try await iterator.next() else { throw CancellationError() }
+        return result
+    }
+
     package func audio(_ request: SchedulerAudioRequest) async throws -> SchedulerAudioResult {
         guard !isShuttingDown else { throw SchedulerError.shuttingDown }
         let prepared = PreparedAudio(request: request, lifetime: try request.keepAlive.parse())
@@ -348,4 +398,9 @@ struct PreparedForecast: Sendable {
         self.request = request
         self.lifetime = try request.keepAlive.parse()
     }
+}
+
+struct PreparedImage: Sendable {
+    let request: SchedulerImageRequest
+    let lifetime: Lifetime
 }

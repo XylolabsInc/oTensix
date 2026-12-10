@@ -45,6 +45,9 @@ extension Server {
             return result
         }
         let modelType = model.exportModelType
+        if modelType.flatMap(ImageModelFamily.init(rawValue:)) != nil {
+            throw APIError.badRequest("Use POST /v1/images/generations with this model.", param: "model")
+        }
         if modelType == "whisper" || modelType == "qwen3_tts" {
             let route = modelType == "whisper" ? "transcriptions" : "speech"
             throw APIError.badRequest("Model '\(input.model)' requires POST /v1/audio/\(route).", param: "model")

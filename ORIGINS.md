@@ -23,7 +23,7 @@ counted, duplicates included; "Lines in tt-metal" counts those also found in the
 | `MODELS.md` | ours |  | 95 | 0 | the full list of models with short names, chips and checks |
 | `Package.resolved` | ours |  | 113 | 0 | dependency versions, written by SwiftPM |
 | `Package.swift` | ours |  | 37 | 1 | package manifest |
-| `README.md` | ours |  | 61 | 0 | documentation |
+| `README.md` | ours |  | 64 | 0 | documentation |
 | `Sources/CTTNN/include/module.modulemap` | ours |  | 1 | 1 | module map of the C library's header |
 | `Sources/CTTNN/include/otensix_tt.h` | ours |  | 94 | 1 | the C library's API |
 | `Sources/CTTNN/runtime.c` | ours |  | 88 | 1 | loads `libotensix_tt` with `dlopen` |
@@ -190,6 +190,7 @@ counted on 2026-12-07, the same way.
 `tests/settings.sh` and `tests/stub_worker.py` were counted on 2026-12-07, the same way.
 `Sources/OTPrompt/OTPrompt.swift`, `Sources/OTPrompt/PromptTemplate.swift`, `tests/stop-configuration.sh` and
 `tests/stub_worker.py` were counted again on 2026-12-07 after the tokenizer end-token fix, the same way.
+`README.md` was counted again on 2026-12-12 after the pointer to the TT-QuietBox 2 results, the same way.
 `README.md`, `Package.swift`, the thirteen `Sources/` files changed for released and reloading models, `tests/release.sh`,
 `tests/release_interleavings.swift` and `tests/stub_worker.py` were counted on 2026-12-08, the same way.
 `README.md`, the files changed or added for embeddings in `Sources/` and `tests/` were counted on 2026-12-08

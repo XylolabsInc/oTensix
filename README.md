@@ -85,6 +85,10 @@ otensix run qwen3:1.7b "Why is the sky blue?" --max-new 4 --engine native
 [MODELS.md](MODELS.md) lists every model with its short names, chips and checks, and the
 `--kernels` setting Qwen3.6-35B-A3B needs.
 
+Measured prefill and decode speeds and power for six of these models on a TT-QuietBox 2 (Blackhole) are in
+[tensix-runner's README](https://github.com/XylolabsInc/tensix-runner/tree/a574b7361bde49b8ee5d209ab1d97915225459f8#results-on-a-tt-quietbox-2-blackhole),
+the default worker engine oTensix runs them with.
+
 ## HTTP API
 
 `otensix serve` answers Ollama-style `/api` and OpenAI-style `/v1` requests. Decoding is greedy.

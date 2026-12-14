@@ -5,7 +5,22 @@
   </picture>
 </p>
 
-<p align="center"><a href="LICENSE">Apache-2.0</a> · <a href="https://www.swift.org/install/linux/">Swift 6.4</a> · <a href="https://github.com/tenstorrent/tt-metal/releases/tag/v0.83.0">TT-NN 0.83.0</a></p>
+<h1 align="center">oTensix</h1>
+
+<p align="center"><b>An Ollama-style LLM runner for Tenstorrent chips</b></p>
+
+<p align="center">
+  <img alt="Worker engine: default" src="https://img.shields.io/badge/worker%20engine-default-41B9B9">
+  <img alt="Native engine: Qwen3 only" src="https://img.shields.io/badge/native%20engine-Qwen3%20only-D9A441">
+  <img alt="Ollama-style API: /api" src="https://img.shields.io/badge/Ollama--style%20API-%2Fapi-41B9B9">
+  <img alt="OpenAI-style API: /v1" src="https://img.shields.io/badge/OpenAI--style%20API-%2Fv1-41B9B9">
+  <br>
+  <img alt="Tenstorrent Wormhole / Blackhole" src="https://img.shields.io/badge/Tenstorrent-Wormhole%20%2F%20Blackhole-6C3BAA">
+  <img alt="Swift 6.4" src="https://img.shields.io/badge/Swift-6.4-F05138?logo=swift&amp;logoColor=white">
+  <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&amp;logoColor=white">
+  <img alt="TT-NN 0.83.0" src="https://img.shields.io/badge/TT--NN-0.83.0-6C3BAA">
+  <img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-555555">
+</p>
 
 oTensix pulls, runs and serves LLMs on Tenstorrent Tensix chips or the ttsim simulator, with Ollama-style and
 OpenAI-style HTTP APIs.

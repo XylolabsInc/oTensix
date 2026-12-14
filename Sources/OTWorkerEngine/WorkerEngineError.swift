@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 Xylolabs
+// Copyright (c) 2026 Jiyong Youn (Xylolabs Inc.)
 public enum WorkerEngineError: Error, Sendable, CustomStringConvertible {
     case worker(kind: String, message: String, param: String?)
     case replyTooLarge(String)

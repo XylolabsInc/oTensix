@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 Xylolabs
+// Copyright (c) 2026 Jiyong Youn (Xylolabs Inc.)
 // Adapted from tensix-runner's tensix_runner/ops.py and tensix_runner/models/qwen3.py at commit 110f707.
 
 struct Qwen3Weights {

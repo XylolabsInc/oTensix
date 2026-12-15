@@ -118,5 +118,6 @@ curl http://127.0.0.1:11435/v1/chat/completions \
 
 [Apache-2.0](LICENSE). [ORIGINS.md](ORIGINS.md) lists each file's source.
 
-oTensix has no affiliation with Tenstorrent Inc., which owns the Tenstorrent, Tensix, Wormhole, Blackhole,
-TT-Metalium and TT-NN trademarks.
+## Trademarks
+
+Independent community project; not affiliated with, endorsed by, or sponsored by Tenstorrent Inc. Tenstorrent, Tensix, Blackhole, and Wormhole are trademarks or registered trademarks of Tenstorrent Inc.

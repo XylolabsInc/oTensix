@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2026 Jiyong Youn (Xylolabs Inc.)
+// Copyright (c) 2026 Jiyong Youn (hletrd), Xylolabs Inc.
 public protocol Engine: Sendable {
     /// Receives load progress and unsolicited changes to an idle engine.
     func setNoticeHandler(_ handler: (@Sendable (EngineNotice) async -> Void)?) async

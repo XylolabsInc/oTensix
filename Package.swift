@@ -1,6 +1,6 @@
 // swift-tools-version: 6.2
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2026 Jiyong Youn (Xylolabs Inc.)
+// Copyright (c) 2026 Jiyong Youn (hletrd), Xylolabs Inc.
 // oTensix: an Ollama-style LLM runner for Tenstorrent Tensix chips. The targets follow docs/design.md §3.
 // Every dependency is pinned exactly; the versions were checked on GitHub on 2026-12-03.
 import PackageDescription

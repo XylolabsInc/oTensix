@@ -116,7 +116,7 @@ curl http://127.0.0.1:11435/v1/chat/completions \
 
 ## License
 
-[Apache-2.0](LICENSE). [ORIGINS.md](ORIGINS.md) lists each file's source.
+[Apache-2.0](LICENSE) ([NOTICE](NOTICE)).
 
 ## Trademarks
 

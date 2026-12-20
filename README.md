@@ -1,25 +1,17 @@
 <!-- SPDX-License-Identifier: Apache-2.0
      Copyright (c) 2026 Jiyong Youn (hletrd), Xylolabs Inc. -->
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg">
-    <img src="assets/hero-light.svg" alt="oTensix" width="100%">
-  </picture>
-</p>
+# oTensix
 
-<h1 align="center">oTensix</h1>
+Run and serve language models on Tenstorrent chips through Ollama-style or OpenAI-style APIs. After [installing the worker and pulling a model](#quick-start), generate from the CLI.
 
-<p align="center"><b>An Ollama-style LLM runner for Tenstorrent chips</b></p>
+```sh
+otensix run qwen4:35b "What is the capital of South Korea?" --max-new 32
+```
 
-<p align="center">
-  <a href="MODELS.md">Models</a> ·
-  <a href="docs/design.md">Design</a> ·
-  <a href="docs/worker-protocol.md">Worker protocol</a> ·
-  <a href="https://github.com/XylolabsInc/tensix-runner#results-on-a-tt-quietbox-2-blackhole">QuietBox 2 benchmarks</a>
-</p>
+The [tensix-runner worker benchmark](https://github.com/XylolabsInc/npu-benchmarks/blob/main/docs/tenstorrent-blackhole.md) measured 74.38 tokens/s for BFP4 Qwen4-35B-A3B on one Blackhole chip with traced batch-1 decode, MTP off.
 
-Pulls, runs, and serves LLMs on Tenstorrent Wormhole and Blackhole chips (or `ttsim`) with Ollama-style (`/api`) and OpenAI-style (`/v1`) HTTP APIs. Uses [tensix-runner](https://github.com/XylolabsInc/tensix-runner) as the default worker engine and includes an optional Python-free native engine for Qwen3.
+[Hugging Face collection](https://huggingface.co/collections/Xylolabs/tenstorrent-tensix-bfp4-bfp8-6b043e4d8a67f2e9f58155cb) · [Xylolabs](https://xylolabs.com)
 
 ## Install
 

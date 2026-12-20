@@ -1,7 +1,21 @@
 <!-- SPDX-License-Identifier: Apache-2.0
      Copyright (c) 2026 Jiyong Youn (hletrd), Xylolabs Inc. -->
 
-# oTensix
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg">
+    <img src="assets/hero-light.svg" alt="oTensix" width="100%">
+  </picture>
+</p>
+
+<h1 align="center">oTensix</h1>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-555555" alt="Apache-2.0 license"></a>
+  <img src="https://img.shields.io/badge/language-Swift-007ec6" alt="Language Swift">
+  <a href="https://huggingface.co/collections/Xylolabs/tenstorrent-tensix-bfp4-bfp8-6b043e4d8a67f2e9f58155cb"><img src="https://img.shields.io/badge/Hugging%20Face-collection-ffbf00" alt="Hugging Face collection"></a>
+  <a href="docs/"><img src="https://img.shields.io/badge/docs-read-007ec6" alt="Documentation"></a>
+</p>
 
 Run and serve language models on Tenstorrent chips through Ollama-style or OpenAI-style APIs. After [installing the worker and pulling a model](#quick-start), generate from the CLI.
 

@@ -27,6 +27,28 @@ The [tensix-runner worker benchmark](https://github.com/XylolabsInc/npu-benchmar
 
 [Hugging Face collection](https://huggingface.co/collections/Xylolabs/tenstorrent-tensix-bfp4-bfp8-6b043e4d8a67f2e9f58155cb) · [Xylolabs](https://xylolabs.com)
 
+## How to start with agents
+
+Start Claude Code, Codex, Gemini CLI or another coding agent in an empty folder and paste this:
+
+```text
+Set up https://github.com/XylolabsInc/oTensix for me.
+1. Read its README.md and AGENTS.md, then follow "Quickstart (for agents)" in the README.
+2. Run the prerequisite checks and tell me what is missing before you install anything.
+3. Install the release its quickstart names.
+4. Run the smoke test. It should end with:
+   Settings checks passed.
+5. Show me the real output, say whether it matches, and list what you installed and where.
+Ask me before you use sudo, install or load a driver, or open a card.
+```
+
+Then ask for what you need, for example:
+
+- "Install the worker with the Blackhole simulator and run one short prompt."
+- "Serve a model and call it through the OpenAI-style API."
+
+The smoke test uses a stub worker. `otensix setup` installs a Python environment in your home folder, and real runs need a Tenstorrent chip or ttsim; the agent asks before either. [AGENTS.md](AGENTS.md) has the build, test and safety rules for working on the code.
+
 ## Quickstart (for agents)
 
 Prerequisites:

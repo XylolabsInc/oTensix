@@ -17,22 +17,24 @@
   <a href="docs/"><img src="https://img.shields.io/badge/docs-read-007ec6" alt="Documentation"></a>
 </p>
 
-Run and serve language models on Tenstorrent chips through Ollama-style or OpenAI-style APIs. After [installing the worker and pulling a model](#quickstart-for-humans), generate from the CLI.
-
-```sh
-otensix run qwen4:35b "What is the capital of South Korea?" --max-new 32
-```
-
-The [tensix-runner worker benchmark](https://github.com/XylolabsInc/npu-benchmarks/blob/main/docs/tenstorrent-blackhole.md) measured 74.38 tokens/s for BFP4 Qwen4-35B-A3B on one Blackhole chip with traced batch-1 decode, MTP off.
+Run and serve language models on Tenstorrent chips through Ollama-style or OpenAI-style APIs. The models run in [tensix-runner](https://github.com/XylolabsInc/tensix-runner), which decodes Qwen4-35B-A3B with 4-bit weights (BFP4) at [74.38 tokens/s](https://github.com/XylolabsInc/npu-benchmarks/blob/main/docs/tenstorrent-blackhole.md) on one Blackhole chip (batch 1, traced, MTP off).
 
 [Hugging Face collection](https://huggingface.co/collections/Xylolabs/tenstorrent-tensix-bfp4-bfp8-6b043e4d8a67f2e9f58155cb) · [Xylolabs](https://xylolabs.com)
 
-## Quickstart for humans
+## Quickstart with agents
+
+```sh
+claude "Set up https://github.com/XylolabsInc/oTensix by following its docs/agent-quickstart.md"
+```
+
+Codex and other coding agents take the same text.
+
+## Slowstart for humans
 
 These steps are for Ubuntu on x86-64. First install Swift 6.2 or newer from [swift.org](https://www.swift.org/install/linux/). The rest builds `otensix` and tests it against a stand-in for the model worker, so you need no chip and no model:
 
 ```sh
-sudo apt install -y git python3 zlib1g-dev
+sudo apt update && sudo apt install -y curl git python3 zlib1g-dev
 git clone --branch v0.1.0 --depth 1 https://github.com/XylolabsInc/oTensix.git
 cd oTensix
 swift build -c release --force-resolved-versions
@@ -56,21 +58,7 @@ otensix run qwen4:35b "What is the capital of South Korea?" --max-new 32
 otensix serve   # Ollama-style and OpenAI-style API on http://127.0.0.1:11435
 ```
 
-Without a chip, `otensix setup --ttsim bh` adds Tenstorrent's Blackhole simulator, which is slow; run `source ~/tensix-runner/scripts/ttsim.sh bh` before you start a model on it. [MODELS.md](MODELS.md) lists every model name, and [docs/design.md](docs/design.md) explains the design.
-
-## Quickstart for agents
-
-Start Claude Code, Codex or another coding agent in an empty folder and paste this:
-
-```text
-Set up https://github.com/XylolabsInc/oTensix for me.
-Read README.md, AGENTS.md and docs/agent-quickstart.md there first, then follow
-docs/agent-quickstart.md. Show me the real output of the smoke test. It should end with:
-Settings checks passed.
-Ask me before you use sudo, install a driver or open a card.
-```
-
-[docs/agent-quickstart.md](docs/agent-quickstart.md) has the host checks, install steps with fixed versions and fixes for common errors.
+Without a chip, run the first three lines above, then `otensix setup --ttsim bh` for Tenstorrent's Blackhole simulator. It is slow, so take a small model such as `qwen3:0.6b`, and run `source ~/tensix-runner/scripts/ttsim.sh bh` before you start it. [MODELS.md](MODELS.md) lists every model name, and [docs/design.md](docs/design.md) explains the design.
 
 ## Other commands
 

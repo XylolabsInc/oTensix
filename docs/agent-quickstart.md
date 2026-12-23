@@ -3,25 +3,31 @@
 
 # Set up oTensix with a coding agent
 
-Start Claude Code, Codex, Antigravity or another coding agent in an empty folder and paste this:
-
-```text
-Set up https://github.com/XylolabsInc/oTensix for me.
-1. Read its README.md, AGENTS.md and docs/agent-quickstart.md on GitHub first; the quickstart clones the repository itself.
-2. Run the prerequisite checks and tell me what is missing before you install anything.
-3. Follow the steps in docs/agent-quickstart.md with the release they name.
-4. Run the smoke test. It should end with:
-   Settings checks passed.
-5. Show me the real output, say whether it matches, and list what you installed and where.
-Ask me before you use sudo, install or load a driver, or open a card.
+```sh
+claude "Set up https://github.com/XylolabsInc/oTensix by following its docs/agent-quickstart.md"
 ```
 
-Then ask for what you need, for example:
+Start it in an empty folder. Codex and other coding agents take the same text.
+
+## For the agent
+
+- Ask the user before you use sudo, install or load a driver, or open a card, and before you run `otensix setup`.
+- Read [README.md](../README.md) and [AGENTS.md](../AGENTS.md) first. The steps below clone the repository themselves; git may warn that the release tag "is not a commit", which is harmless.
+- Run the prerequisite checks. If something is missing, tell the user and ask before you install it. If not, carry on without asking. Skip everything marked "needs the device" unless the user wants to use a card.
+- Follow [Steps](#steps) with the release they name, as far as the smoke test. Stop there; the rest of the page is for later requests. The last output line should be:
+
+  ```text
+  Settings checks passed.
+  ```
+
+- Show the user the real output, say whether it matches, and list what you installed and where.
+
+## What to ask for next
 
 - "Install the worker with the Blackhole simulator and run one short prompt."
 - "Serve a model and call it through the OpenAI-style API."
 
-The smoke test uses a stub worker. `otensix setup` installs a Python environment in your home folder, and real runs need a Tenstorrent chip or ttsim; the agent asks before either. While cloning a release, git may warn that the tag "is not a commit"; that is harmless. [AGENTS.md](../AGENTS.md) has the rules for working on the code.
+The smoke test uses a stub worker. `otensix setup` installs a Python environment in the home folder, and real runs need a Tenstorrent chip or ttsim.
 
 ## Steps
 
@@ -30,7 +36,8 @@ Prerequisites:
 ```sh
 uname -sm                                  # Linux x86_64
 swift --version 2>&1 | head -1             # Swift version 6.4.3 (Package.swift needs tools 6.2 or newer)
-python3.12 --version                       # Python 3.12.x, for the tensix-runner worker
+python3 --version                          # any Python 3, for the smoke test
+uv --version                               # only for otensix setup; it fetches Python 3.12 for the worker
 test -f /usr/include/zlib.h && echo zlib-ok   # zlib-ok (zlib1g-dev; the CZlib target links -lz)
 df -Pk . | awk 'NR==2 {print ($4 >= 4194304) ? "disk-ok" : "need 4 GiB"}'
 lspci -d 1e52:b140                         # needs the device: one line per Blackhole chip

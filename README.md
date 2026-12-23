@@ -38,9 +38,10 @@ swift build -c release --force-resolved-versions
 export PATH="$PWD/.build/release:$PATH"
 ```
 
-1. `swift build -c release` builds the `otensix` binary from pinned packages.
-2. `otensix setup` installs the Python worker; `--ttsim bh` adds the Blackhole simulator for machines without a chip.
-3. `otensix pull` fetches a model, `otensix run` generates text, and `otensix serve` starts the Ollama-style and OpenAI-style API.
+The build uses pinned packages and writes the `otensix` binary to `.build/release/`.
+
+1. `otensix setup` installs the Python worker; `--ttsim bh` adds the Blackhole simulator for machines without a chip.
+2. `otensix pull` fetches a model, `otensix run` generates text, and `otensix serve` starts the Ollama-style and OpenAI-style API.
 
 The design and package layout are in [docs/design.md](docs/design.md), and [MODELS.md](MODELS.md) lists every model name.
 

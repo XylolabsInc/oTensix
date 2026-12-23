@@ -17,7 +17,7 @@
   <a href="docs/"><img src="https://img.shields.io/badge/docs-read-007ec6" alt="Documentation"></a>
 </p>
 
-Run and serve language models on Tenstorrent chips through Ollama-style or OpenAI-style APIs. After [installing the worker and pulling a model](#quickstart), generate from the CLI.
+Run and serve language models on Tenstorrent chips through Ollama-style or OpenAI-style APIs. After [installing the worker and pulling a model](#quickstart-for-humans), generate from the CLI.
 
 ```sh
 otensix run qwen4:35b "What is the capital of South Korea?" --max-new 32
@@ -27,25 +27,50 @@ The [tensix-runner worker benchmark](https://github.com/XylolabsInc/npu-benchmar
 
 [Hugging Face collection](https://huggingface.co/collections/Xylolabs/tenstorrent-tensix-bfp4-bfp8-6b043e4d8a67f2e9f58155cb) · [Xylolabs](https://xylolabs.com)
 
-## Quickstart
+## Quickstart for humans
 
-oTensix is a Swift command-line tool and HTTP server. It downloads model exports, then runs them on Tenstorrent chips through a Python worker from tensix-runner, or for Qwen3 through an optional native engine.
+These steps are for Ubuntu on x86-64. First install Swift 6.2 or newer from [swift.org](https://www.swift.org/install/linux/). The rest builds `otensix` and tests it against a stand-in for the model worker, so you need no chip and no model:
 
 ```sh
+sudo apt install -y git python3 zlib1g-dev
 git clone --branch v0.1.0 --depth 1 https://github.com/XylolabsInc/oTensix.git
 cd oTensix
 swift build -c release --force-resolved-versions
 export PATH="$PWD/.build/release:$PATH"
+sh tests/settings.sh "$PWD/.build/release/otensix"
 ```
 
-The build uses pinned packages and writes the `otensix` binary to `.build/release/`.
+```text
+Settings checks passed.
+```
 
-1. `otensix setup` installs the Python worker; `--ttsim bh` adds the Blackhole simulator for machines without a chip.
-2. `otensix pull` fetches a model, `otensix run` generates text, and `otensix serve` starts the Ollama-style and OpenAI-style API.
+With a Blackhole chip and Tenstorrent's driver ([tt-installer](https://github.com/tenstorrent/tt-installer)), install the Python worker, fetch a model and ask it something:
 
-The design and package layout are in [docs/design.md](docs/design.md), and [MODELS.md](MODELS.md) lists every model name.
+```sh
+sudo apt install -y curl libatomic1 libmpc3 xz-utils
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+otensix setup
+otensix pull qwen4:35b
+otensix run qwen4:35b "What is the capital of South Korea?" --max-new 32
+otensix serve   # Ollama-style and OpenAI-style API on http://127.0.0.1:11435
+```
 
-[docs/agent-quickstart.md](docs/agent-quickstart.md) has a prompt for coding agents, the host checks and the common failures.
+Without a chip, `otensix setup --ttsim bh` adds Tenstorrent's Blackhole simulator, which is slow; run `source ~/tensix-runner/scripts/ttsim.sh bh` before you start a model on it. [MODELS.md](MODELS.md) lists every model name, and [docs/design.md](docs/design.md) explains the design.
+
+## Quickstart for agents
+
+Start Claude Code, Codex or another coding agent in an empty folder and paste this:
+
+```text
+Set up https://github.com/XylolabsInc/oTensix for me.
+Read README.md, AGENTS.md and docs/agent-quickstart.md there first, then follow
+docs/agent-quickstart.md. Show me the real output of the smoke test. It should end with:
+Settings checks passed.
+Ask me before you use sudo, install a driver or open a card.
+```
+
+[docs/agent-quickstart.md](docs/agent-quickstart.md) has the host checks, install steps with fixed versions and fixes for common errors.
 
 ## Other commands
 

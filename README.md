@@ -17,7 +17,7 @@
   <a href="docs/"><img src="https://img.shields.io/badge/docs-read-007ec6" alt="Documentation"></a>
 </p>
 
-Run and serve language models on Tenstorrent chips through Ollama-style or OpenAI-style APIs. The models run in [tensix-runner](https://github.com/XylolabsInc/tensix-runner), which decodes Qwen4-35B-A3B with 4-bit weights (BFP4) at [74.38 tokens/s](https://github.com/XylolabsInc/npu-benchmarks/blob/main/docs/tenstorrent-blackhole.md) on one Blackhole chip (batch 1, traced, MTP off).
+Run and serve language, speech, forecasting, embedding and image models on Tenstorrent chips through Ollama-style or OpenAI-style APIs. The models run in [tensix-runner](https://github.com/XylolabsInc/tensix-runner), which decodes Qwen4-35B-A3B with 4-bit weights (BFP4) at [74.38 tokens/s](https://github.com/XylolabsInc/npu-benchmarks/blob/main/docs/tenstorrent-blackhole.md) on one Blackhole chip (batch 1, traced, MTP off).
 
 [Hugging Face collection](https://huggingface.co/collections/Xylolabs/tenstorrent-tensix-bfp4-bfp8-6b043e4d8a67f2e9f58155cb) · [Xylolabs](https://xylolabs.com)
 
@@ -68,7 +68,7 @@ otensix transcribe whisper:large-v3-turbo input.wav
 otensix speak qwen3-tts:0.6b-customvoice "Hello" --out output.wav
 ```
 
-The optional native engine runs Qwen3 without Python. It needs tt-metal v0.81.1 built with clang-20 and libstdc++:
+The optional native engine runs Qwen3 without Python. It needs tt-metal v0.81.1 built from source with clang-20 and libstdc++; set `TT_METAL_PREFIX` to its install prefix (with the `TT-NN` CMake package) and `TT_METAL_SRC` to its source checkout:
 
 ```sh
 cmake -S shim -B shim/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -82,7 +82,7 @@ otensix run qwen3:1.7b "Why is the sky blue?" --max-new 4 --engine native
 
 ## Models and HTTP API
 
-Supports Qwen4 (`qwen4:35b`, `qwen4:35b-a3b`), Qwen3.8 (`qwen3.8:27b`), Qwen3.6 (`27b`, `35b-a3b`), Qwen3.5 (`0.8b` to `27b`), Qwen3 (`0.6b` to `32b`), Qwen3-VL (`4b`, `8b`), Gemma 4 (`e2b` to `31b`), MedGemma 2 (`e4b`, `26b`), Sico-GUI (`0.8b` to `9b`), Granite 4.2 (`8b`, `30b`), Llama 3.1 (`8b`), Mistral (`7b`), plus Chronos-3, Whisper, Qwen3-TTS, text embeddings, and image generation. See [MODELS.md](MODELS.md) for the full short-name table, chip limits, and `--kernels` flags.
+Supports Qwen4 (`qwen4:35b`, `qwen4:35b-a3b`), Qwen3.8 (`qwen3.8:27b`), Qwen3.6 (`27b`, `35b-a3b`), Qwen3.5 (`0.8b` to `27b`), Qwen3 (`0.6b` to `32b`), Qwen3-VL (`4b`, `8b`), Gemma 4 (`e2b` to `31b`), MedGemma 2 (`e4b`, `26b`), Sico-GUI (`0.8b` to `9b`), Granite 4.2 (`8b`, `30b`), Llama 3.1 (`8b`), Mistral (`7b`), plus Chronos-3, Whisper, Qwen3-TTS, text embeddings, and image generation. See [MODELS.md](MODELS.md) for the full short-name table, chip limits, and `--kernels` flags (text embeddings and image generation use `hf.co/<org>/<repo>:<variant>` names).
 
 `otensix serve` exposes `/api` (Ollama-style) and `/v1` (OpenAI-style) with greedy decoding, plus `otensix embed` / `POST /api/embed` / `POST /v1/embeddings` and `otensix image` / `POST /v1/images/generations`:
 

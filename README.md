@@ -19,8 +19,6 @@
 
 Run and serve language, speech, forecasting, embedding and image models on Tenstorrent chips through Ollama-style or OpenAI-style APIs. The models run in [tensix-runner](https://github.com/XylolabsInc/tensix-runner), which decodes Qwen4-35B-A3B with 4-bit weights (BFP4) at [74.38 tokens/s](https://github.com/XylolabsInc/npu-benchmarks/blob/main/docs/tenstorrent-blackhole.md) on one Blackhole chip (batch 1, traced, MTP off).
 
-[Hugging Face collection](https://huggingface.co/collections/Xylolabs/tenstorrent-tensix-bfp4-bfp8-6b043e4d8a67f2e9f58155cb) · [Xylolabs](https://xylolabs.com)
-
 ## Quickstart with agents
 
 Give your coding agent this prompt:

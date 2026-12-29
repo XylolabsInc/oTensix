@@ -33,7 +33,7 @@ These steps are for Ubuntu on x86-64. First install Swift 6.2 or newer from [swi
 
 ```sh
 sudo apt update && sudo apt install -y curl git python3 zlib1g-dev
-git clone --branch v0.1.1 --depth 1 https://github.com/XylolabsInc/oTensix.git
+git clone --branch v0.1.2 --depth 1 https://github.com/XylolabsInc/oTensix.git
 cd oTensix
 swift build -c release --force-resolved-versions
 export PATH="$PWD/.build/release:$PATH"
@@ -64,6 +64,15 @@ Without a chip, run the first three lines above, then `otensix setup --ttsim bh`
 otensix forecast chronos-3:tiny --input holdout.csv --horizon 8
 otensix transcribe whisper:large-v3-turbo input.wav
 otensix speak qwen3-tts:0.6b-customvoice "Hello" --out output.wav
+```
+
+Qwen4-35B-A3B, Qwen3.6-35B-A3B and Qwen-AgentWorld-35B-A3B need our kernels with `run` and `serve`:
+
+```sh
+git clone --branch v0.5.0 --depth 1 https://github.com/XylolabsInc/tensix-kernels.git ~/tensix-kernels
+otensix pull qwen3.6:35b-a3b
+otensix run qwen3.6:35b-a3b "How do tides work?" --kernels ~/tensix-kernels
+otensix serve --kernels ~/tensix-kernels
 ```
 
 ## Models and HTTP API

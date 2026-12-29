@@ -1,8 +1,9 @@
 # Models
 
 Use `otensix pull hf.co/Xylolabs/<repo>:<folder>` to pull an export by its Hub folder. `otensix setup` installs the
-tensix-runner commit that serves these exports. For Qwen4-35B-A3B and Qwen3.6-35B-A3B, pass
-`--kernels /path/to/tensix-kernels` to `otensix run`; their first start can take more than 15 minutes.
+tensix-runner commit that serves these exports. For Qwen4-35B-A3B, Qwen3.6-35B-A3B and Qwen-AgentWorld-35B-A3B, pass
+`--kernels /path/to/tensix-kernels` to `otensix run` or `otensix serve`. Qwen4-35B-A3B takes about ten minutes to load at
+every start, the other two less than two minutes.
 
 | Model | Short name | Engines | Chips | Check |
 |---|---|---|---|---|
@@ -43,7 +44,7 @@ tensix-runner commit that serves these exports. For Qwen4-35B-A3B and Qwen3.6-35
 | DaisyRose-27B | `daisyrose:27b` | worker | Blackhole | shares Qwen3.5-27B's layers check |
 | clairic | `clairic:27b` | worker | Blackhole | shares Qwen3.5-27B's layers check |
 | clairic-flash | `clairic-flash:9b` | worker | Blackhole | shares Qwen3.5-9B's layers check |
-| Qwen3.6-35B-A3B | `qwen3.6:35b-a3b` | worker | Blackhole | layers, Blackhole |
+| Qwen3.6-35B-A3B | `qwen3.6:35b-a3b` | worker | Blackhole | works on hardware |
 | Surogate3.7-35B-A3B | `surogate3.7:35b-a3b` | worker | Blackhole | shares Qwen3.6-35B-A3B's layers check |
 | Ornith-1.5-35B-A3B | `ornith1.5:35b-a3b` | worker | Blackhole | shares Qwen3.6-35B-A3B's layers check |
 | gemma-4-E2B | `gemma4:e2b` | worker | Wormhole, Blackhole | full model, Blackhole and Wormhole |
@@ -82,16 +83,52 @@ tensix-runner commit that serves these exports. For Qwen4-35B-A3B and Qwen3.6-35
 | Qwen2.5-14B | `qwen2.5-base:14b` | worker | Blackhole | shares Qwen2.5-14B-Instruct's layers check |
 | granite-3.0-8b-base | `granite3.0-base:8b` | worker | Blackhole | layers, Blackhole |
 | granite-3.0-8b-instruct | `granite3.0:8b` | worker | Blackhole | layers, Blackhole |
-| granite-4.2-8b | `granite4.2:8b` | worker | Blackhole | layers, Blackhole |
+| granite-4.2-8b | `granite4.2:8b` | worker | Blackhole | works on hardware |
 | granite-4.2-30b | `granite4.2:30b` | worker | Blackhole | layers, Blackhole |
-| gpt-oss-20b | `gpt-oss:20b` | worker | Blackhole | layers, Blackhole |
+| gpt-oss-20b | `gpt-oss:20b` | worker | Blackhole | works on hardware |
 | GLM-4.7-Flash | `glm4.7:flash` | worker | Blackhole | layers, Blackhole |
-| Hy-MT3-1.8B | `hy-mt3:1.8b` | worker | Blackhole | layers, Blackhole |
+| Hy-MT3-1.8B | `hy-mt3:1.8b` | worker | Blackhole | works on hardware |
 | Hy-MT3-7B | `hy-mt3:7b` | worker | Blackhole | layers, Blackhole |
 | NVIDIA-Nemotron-3-Nano-30B-A3B | `nemotron3-nano:30b` | worker | Blackhole | layers, Blackhole |
 | NVIDIA-Nemotron-3.5-Lightning-30B-A3B | `nemotron3.5-lightning:30b` | worker | Blackhole | shares NVIDIA-Nemotron-3-Nano-30B-A3B's layers check |
 | Chronos-3 | `chronos-3:tiny`, `chronos-3:mini`, `chronos-3:small`, `chronos-3:base`, `chronos-3:large` | worker | Blackhole | layers, Blackhole |
 | Whisper | `whisper:large-v3`, `whisper:large-v3-turbo` | worker | Blackhole | |
 | Qwen3-TTS | `qwen3-tts:0.6b-customvoice`, `qwen3-tts:0.6b-base`, `qwen3-tts:1.7b-customvoice`, `qwen3-tts:1.7b-base`, `qwen3-tts:1.7b-voicedesign` | worker | Blackhole | |
+| Aion-1.0-Instruct-2.3B | `aion1.0:2.3b` | worker | Blackhole | |
+| ETA0-27B | `eta0:27b` | worker | Blackhole | |
+| flung-8b | `flung:8b` | worker | Blackhole | |
+| GigaChat4-37B-A4B | `gigachat4:37b` | worker | Blackhole | |
+| GLM-4.6V-Flash | `glm4.6v:flash` | worker | Blackhole | |
+| granite-vision-5.0-4b | `granite-vision5.0:4b` | worker | Blackhole | |
+| Hy-MT3-30B-A3B | `hy-mt3:30b` | worker | Blackhole | |
+| KORMo-Web-11B | `kormo-web:11b` | worker | Blackhole | |
+| KV1-1.2B | `kv1:1.2b` | worker | Blackhole | |
+| LFM3-1.7B | `lfm3:1.7b` | worker | Blackhole | |
+| LFM3-Omni-2B | `lfm3-omni:2b` | worker | Blackhole | |
+| Ling-3.0-tiny | `ling3.0:tiny` | worker | Blackhole | |
+| Llama-3.2-1B-Instruct | `llama3.2:1b` | worker | Blackhole | works on hardware |
+| loyal-6gb | `loyal:6gb` | worker | Blackhole | |
+| MiniCPM5-15B-A2.5B | `minicpm5:15b` | worker | Blackhole | |
+| MiniCPM5-1B | `minicpm5:1b` | worker | Blackhole | |
+| MiniCPM5-2B | `minicpm5:2b` | worker | Blackhole | |
+| MobileLLM-R2-2.5B | `mobilellm-r2:2.5b` | worker | Blackhole | |
+| MobileLLM-R2-2.5B-base | `mobilellm-r2-base:2.5b` | worker | Blackhole | |
+| Muse-Glimmer-1.5-30B | `muse-glimmer1.5:30b` | worker | Blackhole | |
+| Muse-Glimmer-30B | `muse-glimmer:30b` | worker | Blackhole | |
+| Nanbeige4.3-3B | `nanbeige4.3:3b` | worker | Blackhole | |
+| Nemotron-Labs-Cascade-3-30B-A3B | `nemotron-cascade3:30b` | worker | Blackhole | |
+| NVIDIA-Nemotron-3-Nano-4B | `nemotron3-nano:4b` | worker | Blackhole | |
+| Ora-BF16 | `ora:latest` | worker | Blackhole | |
+| Qwen-AgentWorld-35B-A3B | `qwen-agentworld:35b-a3b` | worker | Blackhole | works on hardware |
+| Qwen2.5-14B-Instruct-1M | `qwen2.5-1m:14b` | worker | Blackhole | |
+| Qwen2.5-3B-Instruct | `qwen2.5:3b` | worker | Blackhole | |
+| Qwen2.5-7B-Instruct-1M | `qwen2.5-1m:7b` | worker | Blackhole | |
+| Qwen3-VL-2B-Instruct | `qwen3-vl:2b` | worker | Blackhole | |
+| Sophon-Realtime-32B-Flash | `sophon-realtime:32b` | worker | Blackhole | |
+| Spark-X2.6-4B | `spark-x2.6:4b` | worker | Blackhole | |
+| Spark-X2.6-4B-Base | `spark-x2.6-base:4b` | worker | Blackhole | |
+| Speed-2-Decider | `speed2-decider:latest` | worker | Blackhole | |
+| Speed-2-Decider-Pro | `speed2-decider:pro` | worker | Blackhole | |
+| whisper-medium | `whisper:medium` | worker | Blackhole | works on hardware |
 
 Aliases such as `qwen3:8b-bfp8` select BFP8 exports. [Alias list](Sources/OTStore/DefaultAliases.swift).

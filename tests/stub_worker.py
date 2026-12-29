@@ -637,6 +637,9 @@ def main():
                 loads += 1
                 model = os.path.basename(os.path.dirname(request["dir"]))
                 device_id = request["device_id"]
+                answer = [0]
+                if (scripted := Path(request["dir"]) / "stub-tokens.json").is_file():
+                    answer = json.loads(scripted.read_text())
                 if request["kernels"]:
                     print(f"kernels {os.environ['TENSIX_KERNELS']}", file=log)
                 if mode == "routing":
@@ -777,9 +780,10 @@ def main():
                 if path := os.environ.get("OTENSIX_STUB_REQUEST"):
                     with open(path, "w") as request_file:
                         json.dump(request, request_file)
-                send(type="token", id=request["id"], t=0)
+                for token in answer:
+                    send(type="token", id=request["id"], t=token)
                 send(type="done", id=request["id"], reason="length", n_prompt=len(request["tokens"]),
-                     n_new=1, prefill_s=0, decode_s=0, cpu_s=0)
+                     n_new=len(answer), prefill_s=0, decode_s=0, cpu_s=0)
                 if mode in ("unload_release_fail", "unload_exit", "unload_release_exit", "unload_release_success") and not os.path.exists(os.environ["OTENSIX_STUB_ONCE"]):
                     with open(os.environ["OTENSIX_STUB_ONCE"], "w"):
                         pass

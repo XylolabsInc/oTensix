@@ -23,7 +23,7 @@ import tempfile
 import time
 
 
-def install_export(home, name, tokenizer_config, model_config, generation_config=None):
+def install_export(home, name, tokenizer_config, model_config, generation_config=None, words=(), marks=()):
     export = home / f"models/stops/{name}/@root"
     export.mkdir(parents=True)
     files = {
@@ -31,9 +31,10 @@ def install_export(home, name, tokenizer_config, model_config, generation_config
         "tokenizer_config.json": {"tokenizer_class": "PreTrainedTokenizerFast", "unk_token": "<unk>",
                                   **tokenizer_config},
         "tokenizer.json": {
-            "added_tokens": [{"id": 2, "content": "<|im_end|>", "special": True,
-                              "single_word": False, "lstrip": False, "rstrip": False, "normalized": False}],
-            "model": {"type": "BPE", "vocab": {"x": 0, "<|endoftext|>": 1, "<unk>": 3, "": 4},
+            "added_tokens": [{"id": id, "content": content, "special": True,
+                              "single_word": False, "lstrip": False, "rstrip": False, "normalized": False}
+                             for id, content in ((2, "<|im_end|>"), *marks)],
+            "model": {"type": "BPE", "vocab": {"x": 0, "<|endoftext|>": 1, "<unk>": 3, "": 4, **dict(words)},
                       "unk_token": "<unk>", "merges": []},
         },
     }
@@ -48,6 +49,18 @@ def install_export(home, name, tokenizer_config, model_config, generation_config
     manifest = home / f"manifests/hf.co/stops/{name}/@root.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_text(json.dumps({"commit": "0" * 40, "pulled_at": "2026-12-07T00:00:00Z", "files": entries}))
+
+
+CHANNELS = {
+    "marks": ((5, "<|start|>"), (6, "<|channel|>"), (7, "<|message|>"), (8, "<|end|>")),
+    "words": (("analysis", 9), ("final", 10), ("y", 11), ("assistant", 12)),
+}
+# Name, tokens of the answer, its thinking, its content
+channel_cases = [
+    ("channels", [6, 9, 7, 0, 8, 5, 12, 6, 10, 7, 11], "x", "y"),
+    ("channels-cut", [6, 9, 7, 0], "x", ""),
+    ("channels-final", [6, 10, 7, 11], "", "y"),
+]
 
 
 def request(port, path, body=None):
@@ -83,6 +96,9 @@ with tempfile.TemporaryDirectory(prefix="stop-configuration-") as temporary:
     home = directory / "home"
     for name, token_config, model_config, generation_config, _ in cases:
         install_export(home, name, token_config, model_config, generation_config)
+    for name, tokens, _, _ in channel_cases:
+        install_export(home, name, {"eos_token": "<|im_end|>"}, {}, **CHANNELS)
+        (home / f"models/stops/{name}/@root/stub-tokens.json").write_text(json.dumps(tokens))
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -119,6 +135,16 @@ with tempfile.TemporaryDirectory(prefix="stop-configuration-") as temporary:
             if actual != expected:
                 raise RuntimeError(f"{name}: expected stop IDs {expected}, got {actual}")
             print(f"{name}: {actual}", flush=True)
+        for name, _, thinking, content in channel_cases:
+            for think in (True, False):
+                status, response = request(port, "/api/generate", {
+                    "model": f"hf.co/stops/{name}", "prompt": "x", "raw": True, "stream": False, "think": think,
+                    "keep_alive": 0, "options": {"num_predict": 16},
+                })
+                actual = (status, response.get("thinking") or "", response.get("response"))
+                if actual != (200, thinking if think else "", content):
+                    raise RuntimeError(f"{name}, think {think}: {status} {response}")
+            print(f"{name}: thinking {thinking!r}, content {content!r}", flush=True)
         passed = True
     finally:
         if not passed:

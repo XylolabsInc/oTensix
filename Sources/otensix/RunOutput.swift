@@ -16,6 +16,7 @@ struct RunOutput {
     private let splitThinking: Bool
     private let showThinking: Bool
     private let color: Bool
+    private var showedThinking = false
     private(set) var text = ""
 
     init(tokenizer: OTPrompt, splitThinking: Bool, showThinking: Bool, startsInReasoning: Bool) {
@@ -50,10 +51,14 @@ struct RunOutput {
         }
     }
 
-    private func display(_ delta: ThinkSplitter.Delta) {
+    private mutating func display(_ delta: ThinkSplitter.Delta) {
         if showThinking && !delta.reasoning.isEmpty {
             writeOutput(color ? "\u{1B}[2m\(delta.reasoning)\u{1B}[0m" : delta.reasoning)
+            showedThinking = true
         }
+        guard !delta.content.isEmpty else { return }
+        if showedThinking && !delta.content.hasPrefix("\n") { writeOutput("\n\n") }
+        showedThinking = false
         writeOutput(delta.content)
     }
 }

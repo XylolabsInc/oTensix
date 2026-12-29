@@ -100,6 +100,7 @@ extension Server {
         var detokenizer = prompt.makeDetokenizer()
         var stop = StopMatcher(stops: input.stops)
         var think = ThinkSplitter(startsInReasoning: startsInReasoning)
+        let splitThinking = input.think || prompt.hasChannels
         var done: DoneInfo?
         var firstToken: ContinuousClock.Instant?
         var stoppedAt: ContinuousClock.Instant?
@@ -114,9 +115,9 @@ extension Server {
             }
         }
         func emitText(_ text: String) throws {
-            if input.think {
+            if splitThinking {
                 let delta = think.append(text)
-                try emit(GenerationText(content: delta.content, thinking: delta.reasoning))
+                try emit(GenerationText(content: delta.content, thinking: input.think ? delta.reasoning : ""))
             } else {
                 try emit(GenerationText(content: text))
             }
@@ -154,9 +155,9 @@ extension Server {
         }
         if !stop.didStop { try emitDecoded(detokenizer.finish()) }
         try emitText(stop.finish())
-        if input.think {
+        if splitThinking {
             let tail = think.finish()
-            try emit(GenerationText(content: tail.content, thinking: tail.reasoning))
+            try emit(GenerationText(content: tail.content, thinking: input.think ? tail.reasoning : ""))
         }
 
         result.totalDuration = nanoseconds(start.duration(to: clock.now))

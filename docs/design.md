@@ -60,7 +60,7 @@ SwiftPM targets (`swift-tools-version: 6.2`, strict concurrency); `Package.swift
 |---|---|
 | `otensix` (executable) | The CLI: `setup`, `pull`, `run`, `serve`, `list`, `ps`, `rm`, `show`, `stop`, `embed`, `image`, `forecast`, `transcribe`, `speak` |
 | `OTStore` | Store, manifests, name resolution, Hugging Face client, SHA-256 and SHA-1 |
-| `OTPrompt` | Tokenizer, chat template, stop ids, `<think>` split, incremental detokenizer |
+| `OTPrompt` | Tokenizer, chat template, stop ids, `<think>` split, GPT-OSS channels, incremental detokenizer |
 | `OTEngine` | The `Engine` protocol and the request types |
 | `OTWorkerEngine` | Worker process, framing, cancel, health |
 | `CTTNN`, `OTNativeEngine` | The module map for `otensix_tt.h`; Swift `Device` and `Tensor`, the Qwen3 graph, `PagedKV`, RoPE |

@@ -14,11 +14,15 @@ public struct ChatPrompt: Sendable {
 public struct OTPrompt: Sendable {
     private let tokenizer: any Tokenizer
     private let template: PromptTemplate
+    private let channels: ChannelTokens?
 
     /// Prepend these IDs to a raw prompt to match the chat template's use of BOS. Without a chat
     /// template (a base model), the tokenizer's post-processor decides, as transformers' encode does.
     public let templateBOS: [UInt32]
     public let stopIDs: Set<UInt32>
+
+    /// The model thinks in a channel of its own, whether or not the request asks for thinking.
+    public var hasChannels: Bool { channels != nil }
 
     public init(exportDirectory: URL) async throws {
         let template = try PromptTemplate(directory: exportDirectory)
@@ -32,6 +36,7 @@ public struct OTPrompt: Sendable {
 
         self.tokenizer = tokenizer
         self.template = template
+        channels = ChannelTokens(tokenizer: tokenizer)
         self.stopIDs = stopIDs
         templateBOS = Self.rawPromptBOS(template: template, tokenizer: tokenizer)
     }
@@ -64,6 +69,6 @@ public struct OTPrompt: Sendable {
     }
 
     public func makeDetokenizer() -> IncrementalDetokenizer {
-        IncrementalDetokenizer(tokenizer: tokenizer, stopIDs: stopIDs)
+        IncrementalDetokenizer(tokenizer: tokenizer, stopIDs: stopIDs, channels: channels)
     }
 }

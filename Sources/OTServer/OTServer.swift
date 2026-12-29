@@ -29,7 +29,7 @@ public struct Server: Sendable {
         try RequestFiles(home: store.home).removeLeftovers()
         let router = Router(context: ServerContext.self)
         router.add(middleware: JSONErrors(scheduler: scheduler))
-        router.get("/api/version") { _, _ in try jsonResponse(["version": "0.1.1"]) }
+        router.get("/api/version") { _, _ in try jsonResponse(["version": "0.1.2"]) }
         router.get("/api/tags") { _, _ in try await tags() }
         router.get("/api/ps") { _, _ in try await processes() }
         router.post("/api/show") { request, context in try await show(request, context: context) }

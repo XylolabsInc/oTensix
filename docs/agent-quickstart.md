@@ -46,10 +46,10 @@ lspci -d 1e52:b140                         # needs the device: one line per Blac
 cat /sys/module/tenstorrent/version        # needs the device: tenstorrent driver version (2.12.0 on the test host)
 ```
 
-Install the `v0.1.1` tag. `Package.swift` pins its nine direct dependencies exactly and `Package.resolved` pins all 31 packages.
+Install the `v0.1.2` tag. `Package.swift` pins its nine direct dependencies exactly and `Package.resolved` pins all 31 packages.
 
 ```sh
-git clone --depth 1 --branch v0.1.1 https://github.com/XylolabsInc/oTensix.git && cd oTensix
+git clone --depth 1 --branch v0.1.2 https://github.com/XylolabsInc/oTensix.git && cd oTensix
 swift build -c release --force-resolved-versions
 export PATH="$PWD/.build/release:$PATH"
 ```

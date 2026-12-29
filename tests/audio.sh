@@ -65,11 +65,11 @@ def install_exports(home):
             "talker_config": {"spk_id": {"ryan": 0, "vivian": 1}, "codec_language_id": {"english": 2}},
         }
 
-    install(home, "Xylolabs/whisper-large-v3-turbo-Tenstorrent-Tensix", {"model_type": "whisper"}, "bfp4")
-    install(home, "Xylolabs/Qwen3-TTS-12Hz-0.6B-CustomVoice-Tenstorrent-Tensix", tts("custom_voice", "0b6"), "bfp4")
-    install(home, "Xylolabs/Qwen3-TTS-12Hz-1.7B-CustomVoice-Tenstorrent-Tensix", tts("custom_voice", "1b7"), "bfp4")
-    install(home, "Xylolabs/Qwen3-TTS-12Hz-0.6B-Base-Tenstorrent-Tensix", tts("base", "0b6"), "bfp8")
-    install(home, "Xylolabs/Qwen3-TTS-12Hz-1.7B-VoiceDesign-Tenstorrent-Tensix", tts("voice_design", "1b7"), "bfp4")
+    install(home, "Xylolabs/whisper-large-v3-turbo-Tenstorrent-Tensix", {"model_type": "whisper"}, "bfp4-packed")
+    install(home, "Xylolabs/Qwen3-TTS-12Hz-0.6B-CustomVoice-Tenstorrent-Tensix", tts("custom_voice", "0b6"), "bfp4-packed")
+    install(home, "Xylolabs/Qwen3-TTS-12Hz-1.7B-CustomVoice-Tenstorrent-Tensix", tts("custom_voice", "1b7"), "bfp4-packed")
+    install(home, "Xylolabs/Qwen3-TTS-12Hz-0.6B-Base-Tenstorrent-Tensix", tts("base", "0b6"), "bfp8-packed")
+    install(home, "Xylolabs/Qwen3-TTS-12Hz-1.7B-VoiceDesign-Tenstorrent-Tensix", tts("voice_design", "1b7"), "bfp4-packed")
     install(home, "audio-test/text", {"model_type": "qwen3"})
     (home / "config.json").write_text(json.dumps({"worker_command": [sys.executable, str(STUB)]}))
 
@@ -215,7 +215,7 @@ def cli_checks(root):
     assert stdout == "".join(f"{text}\n" for text in SEGMENTS).encode(), stdout
     hello, load, transcribe, exit_frame = [frame for frame in log if frame["type"] != "process"]
     assert hello == {"type": "hello", "proto": 1} and exit_frame == {"type": "exit"}, log
-    assert load["type"] == "load" and load["device_id"] == 2 and Path(load["dir"]).name == "bfp4", load
+    assert load["type"] == "load" and load["device_id"] == 2 and Path(load["dir"]).name == "bfp4-packed", load
     assert Path(transcribe["audio"]).resolve() == root / "input.wav", transcribe
     assert transcribe == {"type": "transcribe", "id": transcribe["id"], "audio": transcribe["audio"],
                           "language": "en", "notify_start": True}, transcribe
@@ -225,7 +225,7 @@ def cli_checks(root):
                                       "--language", "Auto", "--device-id", "4"])
     assert (root / "base.wav").read_bytes() == WAV
     load = next(frame for frame in log if frame["type"] == "load")
-    assert load["device_id"] == 4 and Path(load["dir"]).name == "bfp8", load
+    assert load["device_id"] == 4 and Path(load["dir"]).name == "bfp8-packed", load
     speak = next(frame for frame in log if frame["type"] == "speak")
     assert Path(speak["out"]).resolve() == root / "base.wav", speak
     assert Path(speak["ref_audio"]).resolve() == root / "input.wav", speak
@@ -316,7 +316,8 @@ def transcription_checks(root, port, log):
     assert call(port, TRANSCRIPT, form(response_format="text", temperature="0"), TRANSCRIPT_TYPE) == (
         200, "text/plain", (" ".join(SEGMENTS) + "\n").encode()
     )
-    assert call(port, TRANSCRIPT, form(fold_headers=True, language="en"), TRANSCRIPT_TYPE) == response
+    folded = call(port, TRANSCRIPT, form(fold_headers=True, language="en"), TRANSCRIPT_TYPE)
+    assert folded[:2] == response[:2] and json.loads(folded[2]) == json.loads(response[2]), folded
     transcribe = find_frame(log, "transcribe", language="en")
     assert Path(transcribe["audio"]).parent.resolve() == root / "home/tmp" and not Path(transcribe["audio"]).exists(), transcribe
 
@@ -460,7 +461,7 @@ def release_checks(root):
 
 
 def install_checks(root):
-    manifest = root / "home/manifests/hf.co/Xylolabs/Qwen3-TTS-12Hz-0.6B-CustomVoice-Tenstorrent-Tensix/bfp4.json"
+    manifest = root / "home/manifests/hf.co/Xylolabs/Qwen3-TTS-12Hz-0.6B-CustomVoice-Tenstorrent-Tensix/bfp4-packed.json"
 
     def repull():
         current = json.loads(manifest.read_text())

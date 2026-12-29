@@ -74,7 +74,7 @@ The model store lives in `$OTENSIX_HOME` (default `~/.otensix`):
 blobs/sha256-<hex>                          content-addressed files; partial/ for resumable .part files
 manifests/hf.co/<org>/<repo>/<variant>.json {commit, files:[{path, sha256, size, git_oid}], pulled_at}
 models/<org>/<repo>/<variant>/              symlinks into blobs: an export dir tensix-runner's Export() loads as is
-aliases.json                                "qwen3:4b" -> {repo: Xylolabs/Qwen3-4B-Tenstorrent-Tensix, variant: bfp4}
+aliases.json                                "qwen3:4b" -> {repo: Xylolabs/Qwen3-4B-Tenstorrent-Tensix, variant: bfp4-packed}
 ```
 
 ### Pull steps

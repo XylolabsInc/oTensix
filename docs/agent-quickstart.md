@@ -46,10 +46,10 @@ lspci -d 1e52:b140                         # needs the device: one line per Blac
 cat /sys/module/tenstorrent/version        # needs the device: tenstorrent driver version (2.12.0 on the test host)
 ```
 
-Install the `v0.1.0` tag. `Package.swift` pins its nine direct dependencies exactly and `Package.resolved` pins all 31 packages.
+Install the `v0.1.1` tag. `Package.swift` pins its nine direct dependencies exactly and `Package.resolved` pins all 31 packages.
 
 ```sh
-git clone --depth 1 --branch v0.1.0 https://github.com/XylolabsInc/oTensix.git && cd oTensix
+git clone --depth 1 --branch v0.1.1 https://github.com/XylolabsInc/oTensix.git && cd oTensix
 swift build -c release --force-resolved-versions
 export PATH="$PWD/.build/release:$PATH"
 ```
@@ -66,8 +66,8 @@ Needs the device or ttsim. `otensix setup` clones tensix-runner into `~/tensix-r
 ```sh
 otensix setup --ttsim bh                   # drop --ttsim bh on hardware
 source ~/tensix-runner/scripts/ttsim.sh bh # ttsim only
-otensix pull qwen4:35b
-otensix run qwen4:35b "What is the capital of South Korea?" --max-new 32
+otensix pull qwen3:1.7b
+otensix run qwen3:1.7b "Why is the sky blue?" --max-new 32
 otensix serve                              # http://127.0.0.1:11435
 ```
 

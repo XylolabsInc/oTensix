@@ -1,21 +1,20 @@
 # Models
 
 Use `otensix pull hf.co/Xylolabs/<repo>:<folder>` to pull an export by its Hub folder. `otensix setup` installs the
-tensix-runner commit that serves these exports. For Qwen3.5 MoE, pass `--kernels /path/to/tensix-kernels` to
-`otensix run` or set `TENSIX_KERNELS` when running that command. Qwen4-35B-A3B runs through a Qwen4-capable
-worker configured with `OTENSIX_WORKER_COMMAND` or `worker_command` in `~/.otensix/config.json`.
+tensix-runner commit that serves these exports. For Qwen4-35B-A3B and Qwen3.6-35B-A3B, pass
+`--kernels /path/to/tensix-kernels` to `otensix run`; their first start can take more than 15 minutes.
 
 | Model | Short name | Engines | Chips | Check |
 |---|---|---|---|---|
 | Qwen4-35B-A3B | `qwen4:35b`, `qwen4:35b-a3b` | worker | Blackhole | works on hardware |
 | Qwen3-0.6B | `qwen3:0.6b` | worker | Wormhole, Blackhole | full model, Blackhole and Wormhole |
-| Qwen3-1.7B | `qwen3:1.7b` | worker, native | Wormhole, Blackhole | full model, Blackhole and Wormhole |
-| Qwen3-4B | `qwen3:4b` | worker, native | Wormhole, Blackhole | pcc, Blackhole and Wormhole |
+| Qwen3-1.7B | `qwen3:1.7b` | worker | Wormhole, Blackhole | full model, Blackhole and Wormhole |
+| Qwen3-4B | `qwen3:4b` | worker | Wormhole, Blackhole | pcc, Blackhole and Wormhole |
 | Qwen3-4B-Base | `qwen3-base:4b` | worker | Wormhole, Blackhole | shares Qwen3-4B's check |
 | Qwen3-4B-SafeRL | `qwen3-saferl:4b` | worker | Wormhole, Blackhole | shares Qwen3-4B's check |
 | Qwen3-4B-Instruct-2507 | `qwen3-instruct:4b` | worker | Blackhole | layers, Blackhole |
 | Qwen3-4B-Thinking-2507 | `qwen3-thinking:4b` | worker | Blackhole | shares Qwen3-4B-Instruct-2507's layers check |
-| Qwen3-8B | `qwen3:8b` | worker, native | Wormhole, Blackhole | pcc, Blackhole and Wormhole |
+| Qwen3-8B | `qwen3:8b` | worker | Wormhole, Blackhole | pcc, Blackhole and Wormhole |
 | Qwen3-8B-Base | `qwen3-base:8b` | worker | Wormhole, Blackhole | shares Qwen3-8B's check |
 | Qwen3-14B | `qwen3:14b` | worker | Wormhole, Blackhole | layers, Blackhole and Wormhole |
 | Qwen3-32B | `qwen3:32b` | worker | Blackhole | layers, Blackhole |
@@ -83,8 +82,6 @@ worker configured with `OTENSIX_WORKER_COMMAND` or `worker_command` in `~/.otens
 | Qwen2.5-14B | `qwen2.5-base:14b` | worker | Blackhole | shares Qwen2.5-14B-Instruct's layers check |
 | granite-3.0-8b-base | `granite3.0-base:8b` | worker | Blackhole | layers, Blackhole |
 | granite-3.0-8b-instruct | `granite3.0:8b` | worker | Blackhole | layers, Blackhole |
-| granite-3.3-8b-base | `granite3.3-base:8b` | worker | Blackhole | layers, Blackhole |
-| granite-3.3-8b-instruct | `granite3.3:8b` | worker | Blackhole | layers, Blackhole |
 | granite-4.2-8b | `granite4.2:8b` | worker | Blackhole | layers, Blackhole |
 | granite-4.2-30b | `granite4.2:30b` | worker | Blackhole | layers, Blackhole |
 | gpt-oss-20b | `gpt-oss:20b` | worker | Blackhole | layers, Blackhole |

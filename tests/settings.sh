@@ -65,7 +65,7 @@ def require(condition, message):
 
 
 @contextmanager
-def serve(directory, name, config=None, **environment):
+def serve(directory, name, config=None, arguments=(), **environment):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -81,11 +81,12 @@ def serve(directory, name, config=None, **environment):
     server_log = directory / f"serve-{name}.log"
     env = dict(os.environ, OTENSIX_HOME=str(home), OTENSIX_STUB_LOG=str(worker_log),
                OTENSIX_STUB_IGNORE_EXIT="0", OTENSIX_WORKER_COMMAND=f"{sys.executable} {stub}")
-    for variable in ("OTENSIX_KEEP_ALIVE", "OTENSIX_START_TIMEOUT", "OTENSIX_STUB_HELLO_DELAY"):
+    for variable in ("OTENSIX_KEEP_ALIVE", "OTENSIX_START_TIMEOUT", "OTENSIX_STUB_HELLO_DELAY",
+                     "TENSIX_KERNELS"):
         env.pop(variable, None)
     env.update(environment)
     with server_log.open("wb") as output:
-        server = subprocess.Popen([binary, "serve", "--host", f"127.0.0.1:{port}"],
+        server = subprocess.Popen([binary, "serve", "--host", f"127.0.0.1:{port}", *arguments],
                                   stdout=output, stderr=subprocess.STDOUT, env=env, start_new_session=True)
 
     try:
@@ -192,9 +193,18 @@ with tempfile.TemporaryDirectory(prefix="settings-") as temporary:
     directory = Path(temporary)
     install_stub_export(directory / "home")
 
-    with serve(directory, "default") as (server, port, _, _):
+    with serve(directory, "default") as (server, port, _, worker_log):
         wait_for_server(server, port)
         check_keep_alive(port, 5 * 60)
+        require("kernels" not in worker_log.read_text(), "the worker got kernels nobody asked for")
+    for name, arguments, environment in (
+        ("option", ("--kernels", "/kernels"), {}),
+        ("variable", (), {"TENSIX_KERNELS": "/kernels"}),
+    ):
+        with serve(directory, f"kernels-{name}", None, arguments, **environment) as (server, port, _, worker_log):
+            wait_for_server(server, port)
+            check_keep_alive(port, 5 * 60)
+            require("kernels /kernels" in worker_log.read_text().splitlines(), "the worker did not get the kernels")
     with serve(directory, "null", {"keep_alive": None, "start_timeout": None}) as (server, port, _, worker_log):
         wait_for_server(server, port)
         check_keep_alive(port, 5 * 60)

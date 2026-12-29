@@ -637,6 +637,8 @@ def main():
                 loads += 1
                 model = os.path.basename(os.path.dirname(request["dir"]))
                 device_id = request["device_id"]
+                if request["kernels"]:
+                    print(f"kernels {os.environ['TENSIX_KERNELS']}", file=log)
                 if mode == "routing":
                     print(f"load-device {device_id} {model}", file=log)
                 if mode == "failed_load_exit" and not os.path.exists(os.environ["OTENSIX_STUB_ONCE"]):

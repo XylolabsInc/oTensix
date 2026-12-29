@@ -10,16 +10,19 @@ public struct Server: Sendable {
     let strictSampling: Bool
     let contextLength: Int
     let defaultKeepAlive: KeepAlive
+    let kernels: Bool
 
     public init(
         store: ModelStore = ModelStore(), scheduler: Scheduler,
-        strictSampling: Bool = false, contextLength: Int = 4096, defaultKeepAlive: KeepAlive = .defaultValue
+        strictSampling: Bool = false, contextLength: Int = 4096, defaultKeepAlive: KeepAlive = .defaultValue,
+        kernels: Bool = false
     ) {
         self.store = store
         self.scheduler = scheduler
         self.strictSampling = strictSampling
         self.contextLength = contextLength
         self.defaultKeepAlive = defaultKeepAlive
+        self.kernels = kernels
     }
 
     public func run(on address: ServerAddress, shutdown: AsyncStream<Void>) async throws {

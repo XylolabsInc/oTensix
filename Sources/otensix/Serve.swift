@@ -23,12 +23,17 @@ struct Serve: AsyncParsableCommand {
     var contextLength: Int?
     @Option(name: .customLong("device-id"), help: "Chip ID. Repeat to serve multiple chips (default: 0).")
     var deviceIDs: [Int] = []
+    @Option(help: "Path to a tensix-kernels checkout, used for text generation.") var kernels: String?
     @Flag(help: .hidden) var fakeEngine = false
 
     func run() async throws {
         let address = try ServerAddress(host)
         guard deviceIDs.allSatisfy({ $0 >= 0 }) else {
             throw ValidationError("Device IDs must be nonnegative.")
+        }
+        guard kernels != "" else { throw ValidationError("--kernels requires a nonempty path") }
+        if let kernels, setenv("TENSIX_KERNELS", kernels, 1) != 0 {
+            throw RunError("could not set TENSIX_KERNELS")
         }
         let environment = ProcessInfo.processInfo.environment
         let configuredContext: Int
@@ -68,7 +73,7 @@ struct Serve: AsyncParsableCommand {
         let interrupts = ServeInterrupts(scheduler: scheduler, logger: logger)
         let server = Server(
             store: store, scheduler: scheduler, strictSampling: strictSampling, contextLength: configuredContext,
-            defaultKeepAlive: defaultKeepAlive
+            defaultKeepAlive: defaultKeepAlive, kernels: !(environment["TENSIX_KERNELS"] ?? "").isEmpty
         )
         do {
             try await server.run(on: address, shutdown: interrupts.shutdown)

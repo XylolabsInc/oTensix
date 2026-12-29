@@ -94,7 +94,7 @@ extension Server {
         let scheduled = SchedulerRequest(
             model: SchedulerModel(reference, sizeBytes: UInt64(model.size)),
             ids: ids, params: GenerateParams(maxNew: limit, stopIDs: prompt.stopIDs.sorted(), image: upload?.path),
-            numCtx: input.numCtx, keepAlive: input.keepAlive
+            numCtx: input.numCtx, kernels: kernels, keepAlive: input.keepAlive
         )
 
         var detokenizer = prompt.makeDetokenizer()

@@ -69,7 +69,7 @@ otensix speak qwen3-tts:0.6b-customvoice "Hello" --out output.wav
 Qwen4-35B-A3B, Qwen3.6-35B-A3B and Qwen-AgentWorld-35B-A3B need our kernels with `run` and `serve`:
 
 ```sh
-git clone --branch v0.5.0 --depth 1 https://github.com/XylolabsInc/tensix-kernels.git ~/tensix-kernels
+git clone --branch v0.6.1 --depth 1 https://github.com/XylolabsInc/tensix-kernels.git ~/tensix-kernels
 otensix pull qwen3.6:35b-a3b
 otensix run qwen3.6:35b-a3b "How do tides work?" --kernels ~/tensix-kernels
 otensix serve --kernels ~/tensix-kernels
